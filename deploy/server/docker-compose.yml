@@ -163,11 +163,14 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run install.sh first}
       POSTGRES_DB: honeysentinel
     # TLS is required by pg_hba.conf, not merely offered: a plaintext
-    # connection is rejected by the server.
+    # connection is rejected by the server. Older protocol versions are
+    # refused too: every client (backend, ingest) negotiates TLS 1.3.
     command:
       - postgres
       - -c
       - ssl=on
+      - -c
+      - ssl_min_protocol_version=TLSv1.3
       - -c
       - ssl_cert_file=/etc/postgresql/tls/server.crt
       - -c

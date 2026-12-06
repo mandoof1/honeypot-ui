@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- PostgreSQL refuses TLS versions older than 1.3
+  (`ssl_min_protocol_version=TLSv1.3`). Plaintext connections were already
+  rejected by `pg_hba.conf`, and every client already negotiated TLS 1.3.
+- The dashboard image's two base images (`node:22-alpine` for the build,
+  `caddy:2-alpine` for serving) are pinned by digest, so every image the
+  server runs is now pinned.
 - The investigation report (PDF and Word) is rebuilt. Its cover carries a
   threat level gauge in the console's four colours (low green, medium
   yellow, high orange, critical red), a 0-100 threat index, the

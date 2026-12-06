@@ -401,9 +401,8 @@ export GIT_REVISION
 echo "    revision $GIT_REVISION"
 
 # Before anything running is touched, so a failed build leaves the old stack
-# as it was. No --pull: base images are pinned by digest, and the two that
-# still use a tag (node, caddy) are updated deliberately, with
-# scripts/pin-images.sh.
+# as it was. No --pull: every base image is pinned by digest and is updated
+# deliberately, with scripts/pin-images.sh.
 docker compose build
 
 echo "==> 6/9  Egress firewall and host jobs"
