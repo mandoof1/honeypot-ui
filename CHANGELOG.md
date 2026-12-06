@@ -8,6 +8,12 @@
 - The dashboard image's two base images (`node:22-alpine` for the build,
   `caddy:2-alpine` for serving) are pinned by digest, so every image the
   server runs is now pinned.
+- The console uses react-router-dom 7.18.7, past the advisories published
+  for earlier 7.x releases (GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj,
+  GHSA-mjj8-rxh9-q8f5); `npm audit --omit=dev` reports nothing.
+- The backend Dockerfile states why hadolint's DL3006 and DL3008 do not
+  apply: the base image comes from a digest-pinned build argument, and gcc
+  exists only in the build stage.
 - The investigation report (PDF and Word) is rebuilt. Its cover carries a
   threat level gauge in the console's four colours (low green, medium
   yellow, high orange, critical red), a 0-100 threat index, the

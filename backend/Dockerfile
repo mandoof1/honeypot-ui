@@ -11,13 +11,17 @@
 # python:3.12-slim
 ARG PYTHON_IMAGE=python@sha256:02108f5d322dd89f1c9e552442c25acb0543dfdbc455693a5599624f20d9155d
 
+# hadolint ignore=DL3006
 FROM ${PYTHON_IMAGE} AS build
 
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
 # Every dependency ships a wheel for x86-64 and arm64 today; gcc is here for
-# the day one does not, and never reaches the final image.
+# the day one does not, and never reaches the final image. Its Debian version
+# is not pinned: a pinned package version breaks the build when the mirror
+# moves on, and nothing built with it ships.
+# hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends gcc \
     && rm -rf /var/lib/apt/lists/*
 
@@ -45,6 +49,7 @@ ARG SPACY_MODEL_SHA256=1932429db727d4bff3deed6b34cfc05df17794f4a52eeb26cf8928f7c
 RUN /opt/venv/bin/pip install --no-deps "en_core_web_sm @ ${SPACY_MODEL_URL}#sha256=${SPACY_MODEL_SHA256}"
 
 
+# hadolint ignore=DL3006
 FROM ${PYTHON_IMAGE}
 
 # HOME: the user below has no home directory, and libraries that look for
