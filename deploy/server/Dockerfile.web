@@ -4,11 +4,11 @@
 # The repository-root Dockerfile.frontend runs the Vite dev server and is for
 # development only.
 #
-# Neither base image has a digest recorded from a known-good deployment, so
-# they stay on tags here. `scripts/pin-images.sh --write` resolves both to
-# digests on a machine that can pull them; run it before a release build.
+# Both base images are pinned by digest, like every other image in the
+# repository; scripts/pin-images.sh reports when a tag has moved on.
 
-FROM node:22-alpine AS build
+# node:22-alpine
+FROM node@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS build
 WORKDIR /src
 COPY package.json package-lock.json ./
 # package-lock.json carries an integrity hash for every package; npm ci
@@ -23,7 +23,8 @@ ARG VITE_GEOIP_ATTRIBUTION=""
 ENV VITE_GEOIP_ATTRIBUTION=${VITE_GEOIP_ATTRIBUTION}
 RUN npm run build
 
-FROM caddy:2-alpine
+# caddy:2-alpine
+FROM caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 # The image grants the binary cap_net_bind_service as a file capability, which
 # an exec under no-new-privileges with every capability dropped refuses
 # ("operation not permitted"). It listens on 8080 and needs none.
