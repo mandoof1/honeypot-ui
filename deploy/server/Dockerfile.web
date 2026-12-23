@@ -8,7 +8,7 @@
 # repository; scripts/pin-images.sh reports when a tag has moved on.
 
 # node:22-alpine
-FROM node@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS build
+FROM node@sha256:92161bd46fb90ae229ff170d73c37f231bb152f52d2264b72b8ac5d00c760f21 AS build
 WORKDIR /src
 COPY package.json package-lock.json ./
 # package-lock.json carries an integrity hash for every package; npm ci
