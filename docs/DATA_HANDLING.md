@@ -30,7 +30,14 @@ everything the engine stores.
 Each engine also keeps local copies in its data volume, **in plain text**:
 delivered sessions for `HONEYPOT_CAPTURE_RETENTION_DAYS` (7), raw uploads for
 `HONEYPOT_UPLOAD_RETENTION_DAYS` (30), and undelivered sessions until they
-are delivered.
+are delivered. Both directories also have a size limit
+(`HONEYPOT_CAPTURE_MAX_BYTES`, `HONEYPOT_UPLOAD_MAX_BYTES`), past which the
+oldest files are deleted before their time.
+
+What a visitor changed on the machine (files, passwords, keys, accounts) is
+held in the engine's memory for `HONEYPOT_ACCEPTED_LOGIN_TTL`, so that they
+find it when they come back. It is never written to disk and is gone when the
+engine stops.
 
 About operators: accounts, sign-in times, and an audit log of privileged
 actions with the operator's address.
@@ -97,7 +104,7 @@ without them.
 |---|---|---|
 | Sessions, with their alerts, indicators and payload links | **kept for ever** (`SESSION_RETENTION_DAYS=0`) | `SESSION_RETENTION_DAYS` |
 | Audit log | 365 days | `AUDIT_RETENTION_DAYS` |
-| Engine-local session copies / uploads | 7 / 30 days | `HONEYPOT_CAPTURE_RETENTION_DAYS`, `HONEYPOT_UPLOAD_RETENTION_DAYS` |
+| Engine-local session copies / uploads | 7 / 30 days, and 1 / 2 GiB | `HONEYPOT_CAPTURE_RETENTION_DAYS`, `HONEYPOT_UPLOAD_RETENTION_DAYS`, `HONEYPOT_CAPTURE_MAX_BYTES`, `HONEYPOT_UPLOAD_MAX_BYTES` |
 | Backups | 14 days locally; off-host copies as long as the destination keeps them | `BACKUP_KEEP_DAYS` |
 
 **The session default is a flag, not a recommendation.** "For ever" was
@@ -123,10 +130,12 @@ Record the request and the deletion.
 
 ## Access
 
-Only over the tailnet, with an account. Viewers read sessions and
-transcripts; analysts can also export; only administrators can read captured
-credentials and download samples, and both actions are audit-logged. Turn on
-two-factor sign-in for every account.
+Only over the tailnet, with an account. Viewers read sessions and their
+analysis, with passwords masked in commands and evidence; analysts can also
+read transcripts, which hold everything that was typed, and export; only
+administrators can read captured credentials and download samples. Reading a
+transcript, reading credentials and downloading a sample are audit-logged.
+Turn on two-factor sign-in for every account.
 
 ## Releasing data
 

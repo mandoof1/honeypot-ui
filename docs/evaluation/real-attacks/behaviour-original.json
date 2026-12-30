@@ -1,0 +1,88 @@
+{
+  "code": "33a9b85 (v1.0.0-22), before this work",
+  "measured": "2026-12-30",
+  "dataset": "CyberLab honeynet (Zenodo 3687527, CC BY 4.0): first 6,000 sessions of a 12% sample of each day",
+  "fit_file": "cyberlab_2019-12-03.jsonl",
+  "limit_per_file": 6000,
+  "fit": {
+    "sessions": 6000,
+    "campaigns": 14,
+    "contamination_assumed": 0.05,
+    "clusters": 2,
+    "silhouette": 0.8853,
+    "cluster_sizes": {
+      "0": 5751,
+      "1": 249
+    }
+  },
+  "test": {
+    "cyberlab_2019-12-06": {
+      "sessions": 6000,
+      "anomaly": {
+        "flagged_share": 0.0208,
+        "new": {
+          "sessions": 2,
+          "campaigns": 2,
+          "share_of_all": 0.0003,
+          "share_of_flagged": 0.016,
+          "found": 1.0,
+          "auc": 0.983,
+          "auc_campaigns_equal": 0.548
+        },
+        "rare": {
+          "sessions": 7,
+          "campaigns": 4,
+          "share_of_all": 0.0012,
+          "share_of_flagged": 0.056,
+          "found": 1.0,
+          "auc": 0.995,
+          "auc_campaigns_equal": 0.86
+        }
+      },
+      "clusters": {
+        "clusters_used": 2,
+        "campaigns": 10,
+        "adjusted_rand": 0.104,
+        "homogeneity": 0.111,
+        "completeness": 1.0,
+        "v_measure": 0.2,
+        "campaign_kept_together": 1.0,
+        "called_outliers": 0.0398
+      }
+    },
+    "cyberlab_2019-12-08": {
+      "sessions": 6000,
+      "anomaly": {
+        "flagged_share": 0.0258,
+        "new": {
+          "sessions": 46,
+          "campaigns": 5,
+          "share_of_all": 0.0077,
+          "share_of_flagged": 0.2903,
+          "found": 0.9783,
+          "auc": 0.998,
+          "auc_campaigns_equal": 0.627
+        },
+        "rare": {
+          "sessions": 8,
+          "campaigns": 7,
+          "share_of_all": 0.0013,
+          "share_of_flagged": 0.0452,
+          "found": 0.875,
+          "auc": 0.986,
+          "auc_campaigns_equal": 0.772
+        }
+      },
+      "clusters": {
+        "clusters_used": 2,
+        "campaigns": 14,
+        "adjusted_rand": 0.163,
+        "homogeneity": 0.146,
+        "completeness": 1.0,
+        "v_measure": 0.255,
+        "campaign_kept_together": 1.0,
+        "called_outliers": 0.0387
+      }
+    }
+  }
+}

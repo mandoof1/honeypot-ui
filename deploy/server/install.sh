@@ -35,10 +35,13 @@ missing=()
 for bin in docker python3 curl openssl nft tailscale git sha256sum; do
   command -v "$bin" >/dev/null 2>&1 || missing+=("$bin")
 done
-docker compose version >/dev/null 2>&1 || missing+=("docker-compose-plugin")
+docker compose version >/dev/null 2>&1 || missing+=("docker compose (version 2)")
 if [[ ${#missing[@]} -gt 0 ]]; then
   echo "Missing prerequisites: ${missing[*]}" >&2
-  echo "On Debian: apt install docker.io docker-compose-plugin python3 curl openssl nftables git; Tailscale from https://tailscale.com/download" >&2
+  echo "Debian 13: apt install docker.io docker-compose python3 curl openssl nftables git" >&2
+  echo "Ubuntu:    apt install docker.io docker-compose-v2 python3 curl openssl nftables git" >&2
+  echo "Debian 12: Docker's own packages (https://docs.docker.com/engine/install/debian/), and the rest from Debian" >&2
+  echo "Tailscale: https://tailscale.com/download" >&2
   exit 1
 fi
 
@@ -392,9 +395,10 @@ if docker compose ps -q postgres 2>/dev/null | grep -q .; then
 fi
 
 # The revision every image is labelled with. A checkout with local changes
-# says so, because then the commit alone does not describe what was built.
+# says so, because then the commit alone does not describe what was built;
+# files git does not know are copied into the images as well.
 GIT_REVISION=$(git -C /opt/honeysentinel rev-parse HEAD 2>/dev/null || echo unknown)
-if [[ -n "$(git -C /opt/honeysentinel status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+if [[ -n "$(git -C /opt/honeysentinel status --porcelain 2>/dev/null)" ]]; then
   GIT_REVISION+=-dirty
 fi
 export GIT_REVISION

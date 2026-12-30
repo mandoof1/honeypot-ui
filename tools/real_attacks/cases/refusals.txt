@@ -1,0 +1,283 @@
+declare -a a=(1 "b c"); declare -p a
+x=5; declare -i x; x+=3; echo $x
+f() { local v=1; echo "$v"; }; f; type f
+echo {1..5} {a..c} x{1,2}y
+echo $((2**10)) $((7/2)) $((-7%3)) $((0x1f)) $((1<4?9:8))
+echo $((1/0)); echo $?
+s=hello; echo ${s:1:3} ${s^^} ${s/l/L} ${s//l/L} ${#s} ${s%lo} ${s#he}
+a=(1 2 3); echo ${a[@]:1} ${#a[@]} ${!a[@]} "${a[*]}"
+unset x; echo ${x:-def} ${x:+set}; echo ${x?missing}; echo $?
+[[ abc =~ ^a(.)c$ ]] && echo ${BASH_REMATCH[1]}
+case foo in f*) echo yes;; esac
+printf '%s-%s\n' a b c
+printf '%05d|%-5s|%x|%q\n' 42 ab 255 "a b"
+echo -e 'a\tb\x41\0101'
+read x y <<< "1 2 3"; echo "$x|$y"
+while read l; do echo "[$l]"; done < <(printf 'a\nb\n')
+cat <<< hello | tr a-z A-Z
+echo abc | sed 's/b/X/;s/$/!/'
+printf '3\n1\n2\n' | sort -r | head -2
+printf 'a:1\nb:2\n' | awk -F: '{s+=$2} END {print s, NR}'
+printf 'a b c\n' | awk '{print $NF, NF; $2="X"; print}'
+printf 'b\na\nb\n' | sort | uniq -c
+printf 'a,b,c\n' | cut -d, -f2-
+echo hello | rev; echo hello | md5sum; echo hello | sha256sum | cut -c1-16
+echo hello | base64; echo aGVsbG8K | base64 -d
+echo hello | xxd; echo hello | od -c
+printf 'abc' | wc -c; printf 'a b\nc\n' | wc
+seq -s, 1 5; seq 1 2 7
+basename /a/b.txt .txt; dirname /a/b.txt
+test 1 -lt 2 && echo y; [ a = b ] || echo n; [ 1 -eq x ]; echo $?
+nosuchcommand; echo $?
+./nosuch; echo $?
+/tmp; echo $?
+cat /nosuch; echo $?
+ls /nosuch; echo $?
+cd /nosuch; echo $?
+rm /nosuch; echo $?
+mkdir /etc; echo $?
+rmdir /etc; echo $?
+cp /nosuch /tmp; echo $?
+mv /nosuch /tmp; echo $?
+chmod 999 /tmp; echo $?
+chown nosuch /tmp; echo $?
+touch /nosuch/x; echo $?
+echo x > /nosuch/x; echo $?
+ln -s /tmp /tmp; echo $?
+head -n x /etc/passwd; echo $?
+tail -c 5 /etc/hostname | wc -c
+grep; echo $?
+grep -z; echo $?
+grep root /nosuch; echo $?
+find /nosuch; echo $?
+find /etc -maxdepth 1 -name passwd
+find /tmp -nosuch; echo $?
+tar; echo $?
+tar xf /nosuch; echo $?
+gzip /nosuch; echo $?
+gunzip /etc/passwd; echo $?
+sort -z -k; echo $?
+cut; echo $?
+tr; echo $?
+sed; echo $?
+awk 'BEGIN{print 1/0}'; echo $?
+awk 'BEGIN{printf "%s %d\n", "a"}'
+awk '{'; echo $?
+id nosuch; echo $?
+su nosuch; echo $?
+which nosuch; echo $?
+type nosuch; echo $?
+command -v nosuch; echo $?
+export 1x=2; echo $?
+unset 1x; echo $?
+return; echo $?
+break; echo $?
+exit abc; echo $?
+. /nosuch; echo $?
+source; echo $?
+eval 'echo $((1+'; echo $?
+if; echo $?
+echo "abc
+for i in; do echo $i; done; echo $?
+echo a; ; echo b
+{ echo a; echo b; } | tail -1
+! true; echo $?
+true && false || echo x
+set -u; echo $nosuch; echo no
+set -x; echo a; ls /nosuch
+exec 3>/tmp/z; echo hi >&3; exec 3>&-; cat /tmp/z
+echo a >&9; echo $?
+umask; umask 077; umask; umask -S
+ulimit -n | grep -c .
+printf 'a\n' | tee /tmp/t1 /tmp/t2; cat /tmp/t1 /tmp/t2
+stat -c '%s %F' /etc/hostname | cut -d' ' -f2-
+dd if=/dev/zero of=/tmp/dd bs=1k count=4 2>&1 | head -2
+dd if=/nosuch; echo $?
+split -l 1 /nosuch; echo $?
+expr 1 + 1; let x=3*4; echo $x
+date -u -d @0; date -u -d '2020-01-02 03:04:05' +%s
+date -d nosuch; echo $?
+sleep x; echo $?
+factor 12; nproc --all | grep -c .
+yes | head -2
+tac /nosuch; echo $?
+nohup nosuch; echo $?
+env -i A=1 env
+env nosuch; echo $?
+nice nosuch; echo $?
+sh -c 'nosuch'; echo $?
+sh -c 'cd /nosuch'; echo $?
+sh -c 'echo $((1/0))'; echo $?
+sh -c 'if'; echo $?
+sh -c 'echo "a'; echo $?
+bash -c 'nosuch'; echo $?
+bash /nosuch; echo $?
+sh /nosuch; echo $?
+python3 /nosuch; echo $?
+crontab -l; echo $?
+chattr +i /tmp/nosuch; echo $?
+lsattr /nosuch; echo $?
+umount /nosuch; echo $?
+sh -c 'while true'; echo $?
+sh -c 'for i in 1 2; do echo $i'; echo $?
+sh -c 'case x in'; echo $?
+sh -c 'if true; then echo a'; echo $?
+sh -c '{ echo a'; echo $?
+sh -c '(echo a'; echo $?
+sh -c 'fi'; echo $?
+sh -c 'echo a &&'; echo $?
+sh -c 'echo a |'; echo $?
+sh -c 'f() {'; echo $?
+sh -c 'while true; do sleep 1'; echo $?
+sh -c 'if true; then echo a; else'; echo $?
+sh -c 'x=1; echo $((x+))'; echo $?
+sh -c 'echo $((1%0))'; echo $?
+sh -c 'echo ${x?bad}'; echo $?
+sh -c 'echo ${x!}'; echo $?
+sh -c 'set -u; echo $y'; echo $?
+eval 'if'; echo $?
+eval ')'; echo $?
+eval 'echo "a'; echo $?
+eval 'for'; echo $?
+declare -i n=3+4; echo $n; n=n*2; echo $n; declare -p n
+declare -u up=abc; echo $up; up=def; echo $up; declare -l lo=ABC; echo $lo
+readonly r=1; r=2; echo $?; declare -p r
+unset -v x y; unset -f nof; echo $?
+sort -k; echo $?
+sort -t; echo $?
+sort --nosuch; echo $?
+sort -Q; echo $?
+tac --nosuch; echo $?
+env -i sh -c 'echo $PATH; id -u'
+env -i ls /etc/hostname
+env -i nosuch; echo $?
+sh -c 'if true; fi'; echo $?
+sh -c 'if true; then fi'; echo $?
+sh -c 'while true; done'; echo $?
+sh -c 'for i in 1 2'; echo $?
+sh -c 'for i in 1 2; echo'; echo $?
+sh -c 'for'; echo $?
+sh -c 'for i in 1 2; do'; echo $?
+sh -c 'case x in a) echo'; echo $?
+sh -c 'case x'; echo $?
+sh -c 'case'; echo $?
+sh -c 'echo a; )'; echo $?
+sh -c '(echo a; }'; echo $?
+sh -c '{ echo a; )'; echo $?
+sh -c 'f()'; echo $?
+sh -c 'f( x'; echo $?
+sh -c 'echo a; ;'; echo $?
+sh -c '| cat'; echo $?
+sh -c 'echo $(echo a'; echo $?
+sh -c 'echo `echo a'; echo $?
+sh -c 'echo ${x'; echo $?
+sh -c 'cat <'; echo $?
+sh -c 'a=(1 2)'; echo $?
+sh -c 'while true; do echo; fi'; echo $?
+sh -c 'if true; then echo; done'; echo $?
+sh -c 'echo $((1+))'; echo $?
+sh -c 'echo $((1 2))'; echo $?
+sh -c 'echo $(((1))'; echo $?
+sh -c 'echo $((a b))'; echo $?
+sh -c 'echo $((1.5))'; echo $?
+sh -c 'echo $((2**3))'; echo $?
+sh -c 'x=abc; echo $((x+1))'; echo $?
+sh -c 'echo $((08))'; echo $?
+echo $((08)); echo $?
+echo $((1.5)); echo $?
+x=abc; echo $((x+1))
+x="1 2"; echo $((x+1)); echo $?
+mount /nosuch; echo $?
+mount /tmp /nosuch; echo $?
+mount -o remount,rw /nosuch; echo $?
+umount; echo $?
+umount -Q; echo $?
+mount -t; echo $?
+cd -Z; echo $?
+export -Z; echo $?
+read -t; echo $?
+set -Z; echo $?
+unset -Z; echo $?
+type -Z; echo $?
+sh -c 'cd -Z; echo $?'
+sh -c 'export -Z; echo $?'; echo $?
+sh -c 'unset -Z; echo $?'; echo $?
+sh -c 'read -Z x; echo $?'; echo $?
+sh -c 'set -Z; echo $?'; echo $?
+sh -c 'umask -Z; echo $?'; echo $?
+sh -c 'read -p'; echo $?
+ls -l --colour=never /etc/hostname | wc -l
+ls --col=never /etc/hostname
+ls --s /etc/hostname; echo $?
+tail --lines; echo $?
+tail -n; echo $?
+/usr/bin/tail -Q; echo $?
+/bin/ls -5; echo $?
+cat -Q /etc/hostname; echo $?
+cat /etc/hostname -Q; echo $?
+sleep -1; echo $?
+seq -1; echo $?
+chmod -x /tmp/nosuch; echo $?
+head -5 /nosuch; echo $?
+wget -Q; echo $?
+curl -; echo $?
+curl --nosuch; echo $?
+curl -5; echo $?
+tar -Q; echo $?
+tar -xQ; echo $?
+grep -Q x; echo $?
+grep --nosuch x; echo $?
+mkdir -Q a; echo $?
+rm -Q; echo $?
+rm --nosuch; echo $?
+declare --nosuch; echo $?
+export --help | head -2
+cd --help | head -2
+pwd --nosuch; echo $?
+set --nosuch; echo $?
+read --nosuch; echo $?
+alias --x; echo $?
+exec --x; echo $?
+unset --x; echo $?
+type --x; echo $?
+umask --x; echo $?
+sh -c 'cd --x'; echo $?
+sh -c 'export --x'; echo $?
+kill -Z; echo $?
+kill --x; echo $?
+printf --x; echo $?
+printf -Z; echo $?
+echo -Z --x
+test -Z; echo $?
+history -9; echo $?
+help --x; echo $?
+eval --x; echo $?
+source -Z; echo $?
+command -Z ls; echo $?
+command --x ls; echo $?
+builtin -Z; echo $?
+shopt --x; echo $?
+printf 'echo a\n(\n' > /tmp/s; sh /tmp/s
+printf 'echo a\n(echo\n' > /tmp/s; sh /tmp/s
+printf 'echo a\n(echo\n\n' > /tmp/s; sh /tmp/s
+printf 'if true; then\n' > /tmp/s; sh /tmp/s
+printf 'if true; then\necho a\n' > /tmp/s; sh /tmp/s
+printf 'if true\n' > /tmp/s; sh /tmp/s
+printf 'while true; do\necho a\n' > /tmp/s; sh /tmp/s
+printf 'while true; do echo a' > /tmp/s; sh /tmp/s
+printf '{\necho a\n' > /tmp/s; sh /tmp/s
+printf '{\n' > /tmp/s; sh /tmp/s
+printf 'f() {\necho a;\n' > /tmp/s; sh /tmp/s
+printf 'case x in\n' > /tmp/s; sh /tmp/s
+printf 'case x in\na) echo\n' > /tmp/s; sh /tmp/s
+printf 'case x in\na) echo;;\n' > /tmp/s; sh /tmp/s
+printf 'echo a &&\n' > /tmp/s; sh /tmp/s
+printf 'for i in 1 2\n' > /tmp/s; sh /tmp/s
+printf 'for i in 1 2; do\n' > /tmp/s; sh /tmp/s
+printf 'echo $(echo a\n' > /tmp/s; sh /tmp/s
+printf 'if true; then echo a\nelse\necho b\n' > /tmp/s; sh /tmp/s
+printf 'echo ok\nif [ 1 ] then\necho a\nfi\n' > /tmp/s; sh /tmp/s
+printf 'echo ok\nif [ 1 ]; then\necho a\n}\n' > /tmp/s; sh /tmp/s
+printf 'echo ok\ndone\n' > /tmp/s; sh /tmp/s
+sh -c '('; sh -c '( '; sh -c '{'; sh -c 'if true; then'
+sh -c '(echo; '; sh -c '(echo;'; sh -c 'while true; do echo;'

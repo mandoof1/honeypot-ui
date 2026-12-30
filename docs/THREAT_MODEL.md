@@ -95,15 +95,17 @@ root filesystem, a `noexec` tmpfs, and its data volume.
 | Drive the other engine's control API | Blocked | Engines cannot open connections on `hs-control`, nor to each other on any bridge. It does hold the shared control token; the network is what stops it. |
 | Attack the ingest service's three routes (malformed or oversized payloads) | Possible | The remaining attack surface towards the backend. Bodies are size-limited; analysis of uploaded files runs in a resource-limited subprocess. |
 | Attack the live shop (web engine only) | **Possible, on port 3000** | It is the shop's reverse proxy by design. |
-| Persist | In its data volume only | The image and root filesystem are read-only; the volume is not executable from `/tmp`, but files written to the volume survive a restart. Recreate the volume after a suspected compromise. |
+| Change what the other engine shows | Possible, within limits | The two pass each other small files so that the shell and the web server look like one host, on two volumes: each engine writes to one and has the other read-only. Each reads the other's files as untrusted data: regular files only, no links followed, only changes below `/var/www` and lines for the web server's `access.log`, limited in size and number, never executed. |
+| Persist | In its data volume and the one it passes files on | The image and root filesystem are read-only; the volume is not executable from `/tmp`, but files written to the volume survive a restart. Recreate the volume after a suspected compromise. |
 | Read what other attackers typed | Possible for sessions still on its volume | Local copies are kept `HONEYPOT_CAPTURE_RETENTION_DAYS` (7), in plain text. |
 
 Verified by: `deploy/server/tests/egress-netns-test.sh` (44 connection
 checks against the real ruleset, in network namespaces),
 `honeysentinel-egress.sh probe` at the end of every `install.sh`, and the
-engine's own isolation checks in each heartbeat. *Not yet verified on the
-reference server:* this release's rules and network layout have not been
-installed there.
+engine's own isolation checks in each heartbeat. The probe passed on the
+reference server on 11 November 2026 (residual risk 1 says what that does and
+does not prove). *Not yet verified there:* the changes made since, which are
+the volume the two engines share and the settings that go with it.
 
 ### A compromised ingest or backend (for example through a parser fed an uploaded file)
 

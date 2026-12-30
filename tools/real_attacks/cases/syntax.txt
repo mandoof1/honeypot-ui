@@ -1,0 +1,262 @@
+echo (a)
+echo a (b)
+echo a)
+(echo a
+; ls
+ls ;; ls
+ls && && ls
+ls | | wc
+| ls
+ls &&
+ls |
+done
+if true; then echo a; done
+if true; then fi
+for i in a b; echo $i; done
+while; do echo; done
+case a in b) echo;;
+echo $(ls
+echo `ls
+echo "a $(ls
+echo ${a
+echo 'a
+f() { echo hi; }; f
+f() echo hi
+{ echo a }
+{ echo a; } echo b
+echo a > 
+echo a > ; ls
+ls &; ls
+cd /mnt; ls & ls
+! false; echo $?
+(exit 3); echo $?
+function f { echo q; }; f
+[[ a == a* ]] && echo yes
+[[ a == b ]] || echo no
+((1+1)) && echo t
+echo {a,b}{1..3}
+a=(x y z); echo ${a[1]} ${#a[@]} "${a[@]}"
+X=abcdef; echo ${X:1:2} ${X#ab} ${X%ef} ${X/b/_} ${X^^} ${#X}
+echo a |& cat
+e=5; ((e++)); echo $e; let e+=2; echo $e
+echo a;exit 4;echo b
+rm .s; exit
+while read a b; do echo $b-$a; done <<< "1 2"
+printf 'a\nb\n' | while read x; do echo "[$x]"; done
+f() { return 3; }; f; echo $?
+exit | cat; echo here
+echo a#b #c
+X=1 Y=2; echo $X$Y; X=5 env | grep ^X=
+cd /x || cd /tmp && pwd
+nosuch 2>/dev/null; echo $?
+nosuch > /tmp/o; cat /tmp/o
+{ nosuch; echo ok; } 2>&1 | cat
+ls /x 2>&1 >/dev/null | cat
+ls /x > /tmp/e 2>&1; cat /tmp/e
+echo err >&2 | cat
+wget${IFS}-V${IFS}|head -1
+echo $'a\tb' "x\ty" 'p\q' a\ b
+exec 2>/dev/null; nosuch; echo z
+set -x; echo a
+echo ~ ~root ~nobody ~/x
+echo "${X:-$(echo hi)}" ${Y:=5} $Y
+echo $((1+2*3)) $((7/0))
+break
+return
+nohup nosuch
+timeout 5 nosuch
+env nosuch
+nice nosuch
+setsid nosuch
+stdbuf -o0 nosuch
+ionice nosuch
+echo a | xargs nosuch
+nohup echo hi
+nohup ls /x > /dev/null
+echo a > "$NOVAR"
+echo a > $NOVAR
+echo a >&3
+ls /x 2>&-
+exec 3>/tmp/q; echo hi >&3; cat /tmp/q
+exec > /tmp/z; echo a; cat /tmp/z >&2
+cat < /etc
+sleep 0 & [[ $! =~ ^[0-9]+$ ]] && echo ok; wait $!; echo $?
+f() { exit 4; }; f; echo no
+true && { false || echo x; }; echo $?
+for i in 1 2 3; do [ $i = 2 ] && continue; echo $i; done
+for i in 1 2 3; do echo $i; break; done | wc -l
+i=0; while [ $i -lt 5 ]; do i=$((i+1)); done; echo $i
+case abc in a*) echo A;; *) echo B;; esac
+if false; then echo 1; elif true; then echo 2; else echo 3; fi
+[[ abc =~ b ]] && echo m; [[ -f /etc/passwd && 1 -eq 1 ]] && echo both
+(cd /tmp; pwd); pwd
+cd /tmp | cat; pwd
+X=1; (X=2); echo $X; { X=3; }; echo $X
+X=1; X=2 true; echo $X
+echo $(cd /tmp; pwd) `echo b` "$(printf 'a\nb')"
+for ((i=0;i<3;i++)); do echo -n $i; done; echo
+set -- a b c; echo $# $1 $@; shift; echo $1
+f() { echo "$# $1"; }; f x y
+until true; do echo; done; echo $?
+[ 1 = 1; echo $?
+[ -z ]; echo $?
+[ a b c d ]; echo $?
+test 1 -gt a; echo $?
+printf "%s-%d\n" a 1 b 2
+echo "a b" | read x; echo "[$x]"
+read x y <<< "p q r"; echo "$y"
+trap 'echo bye' EXIT; echo hi
+echo hi | tee /tmp/a /nope/b
+ls -d /nope /etc/issue
+cat /nope /etc/issue.net 2>/dev/null
+type cd ls ll
+alias
+foo(bar)
+foo (bar)
+foo(bar"x)
+a(Q)
+echo a(b
+echo a (b
+x?(y
+x?(y)
+x=1(y
+x=(1 2
+x=(y
+é(bar)
+é (br)
+foo('bar)
+foo(`X
+(Q `X
+foo ) bar
+echo x )
+)
+;b
+a;;b
+foo(
+foo(a	b)
+foo("a b")
+foo($'a')
+a"b(c
+a"b(c" (d e)
+a$(b(c
+a & & 
+a | | b
+a(&b
+a(b&c
+a\(b(c
+%x(y)
+1a(b)
+a/b(c)
+a?(b(c
+*(c d
+@(c
+!(c
++(c d)e
+a!(b c)d
+echo a?(b c
+echo +(c)
+{(x
+a{(b
+a,b(c
+a#(c d
+a (
+a ( "
+foo(<)
+a<(b"
+U(PA;"
+x (y)
+x y(z)
+~(b
+a~(b)
+[(b
+a[(b c
+a[1(b c
+a](b
+a,b() { echo x; }; a,b
+a,b()
+a?() { echo x; }; 'a?'
+1a() { echo y; }; 1a
+a$b() { echo y; }
+'a'() { echo y; }; a
+a[1 2]
+a[1
+echo a[1 2
+a=1 b[1 2
+é() { echo z; }; é
+x=1() { echo; }
+sh -c 'a,b() { echo x; }; a,b'
+sh -c 'a,b(c'
+sh -c '1a() { echo; }'
+sh -c 'x?(y'
+sh -c 'foo("a b)'
+sh -c 'x=1 foo(b)'
+sh -c 'foo()'
+foo(b;c)
+foo(;)
+foo(|)
+foo(b)
+foo("b")
+foo(a\)
+foo(E)
+foo(a''b)
+foo(a\')
+foo(́)
+foo(é)
+foo(a\\b)
+foo ) 
+; 
+if  (b
+( 
+(  ) 
+{  ) }
+x=(a 
+x=(a (b
+x=(a 'b
+echo $(a "
+echo ${a "
+a <(b '
+for  in a; do :; done
+for a b
+case  (
+function 
+function a b
+bash -c '--MSMQ - x'
+bash -c '-é x'
+bash -c '-x'
+bash -c -- 'echo a'
+bash -c - 'echo a'
+bash -c -e 'false; echo no'
+bash -c -xe 'echo hi; false; echo no'
+bash -c '-- ls'
+bash -c '+x' 'echo q'
+bash -c '-i ls' 2>&1 | head -2
+bash -c 'echo $0 $1' a b
+bash -c -l
+bash -c
+sh -c '-x y'
+sh -c '--foo'
+sh -c -x 'echo a'
+sh -c -e 'false; echo no'
+sh -c
+sh -c -
+sh -c '-q'
+bash -Q
+bash --zz
+bash --norc -c 'echo a'
+bash --rcfile /dev/null -c 'echo a'
+sh -Q
+sh --zz
+bash -lc 'echo a'
+bash -cl 'echo a'
+sh -ec 'false; echo no'
+sh -ce 'false; echo no'
+bash -o errexit -c 'false; echo no'
+bash -euo pipefail -c 'false | true; echo no'
+sh /nope
+bash -x /nope
+bash - /nope
+sh - /nope
+bash -s </dev/null
+sh +x -c 'echo a'
+bash --login -c 'echo a'
+bash --version | head -1

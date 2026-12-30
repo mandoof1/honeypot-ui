@@ -44,8 +44,13 @@ address only, so it does not answer on `hs-control` either.
 The decoys run as two engines from one image, so the dashboard lists two
 nodes: `honeypot` (`HONEYPOT_NODE_NAME`, the shell services) and
 `honeypot-web` (`HONEYPOT_WEB_NODE_NAME`, the website). Both are seeded with
-`HONEYPOT_IDENTITY_SEED` so they describe the same host. Each has its own
-ingest token, valid for its node name only.
+`HONEYPOT_IDENTITY_SEED` so they describe the same host, and
+`HONEYPOT_HOST_PROTOCOLS` tells each what the other serves. Two small
+volumes carry what a visitor changes below `/var/www` (`honeypot_told_site`)
+and the lines of `access.log` (`honeypot_told_asked`) from one to the other: a
+page defaced in the shell is defaced on the website. Each engine writes to one
+and has the other mounted read-only, reads it as untrusted input, follows no
+link in it and executes nothing from it. Each engine has its own ingest token, valid for its node name only.
 
 `backend` and `ingest` are one image from one build. Session analysis is
 CPU-bound, so it runs in `ingest` with four workers (`INGEST_WORKERS`); the

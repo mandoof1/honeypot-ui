@@ -9,7 +9,10 @@ this directory; quote those, not this summary.
 
 Read these first:
 
-- **None of this is real attack traffic.** The classifier was scored on a
+- **Results against real attacks are on [their own page](real-attacks/README.md)**
+  (30 December 2026): the shell, the ATT&CK rules and the behaviour models,
+  measured on attacks other honeypots captured.
+- **None of what is on this page is real attack traffic.** The classifier was scored on a
   public dataset, the latency test and the "observed on the deployment"
   notes used the team's own controlled test traffic, and the decision model
   was scored on synthetic transcripts. The deployment has not been exposed.

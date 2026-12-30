@@ -66,7 +66,8 @@ Generate a secret with
 | `LOGIN_LOCKOUT_THRESHOLD`, `LOGIN_LOCKOUT_MINUTES` | `10`, `15` | Account-level response to repeated wrong passwords. |
 | `LOGIN_SOURCE_FAILURE_LIMIT` | `5` | Failed sign-ins from one address before that address is refused for the lockout period. |
 | `OTP_MAX_CODES_PER_HOUR` | `5` | One-time codes issued per account per hour. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `BREVO_API_KEY`, `SENDGRID_API_KEY`, `RESEND_API_KEY` | empty | Mail providers. Without one, sign-up and password reset answer 503 (`GET /auth/capabilities` says which are available) and administrators create accounts. No container on the server can reach a mail provider; see below. |
+| `SMTP_HOST`, `SMTP_PORT` | `smtp.gmail.com`, `587` | Mail server. Sign-up and password mails need `SMTP_USER` and `SMTP_PASSWORD` as well; alert mails sign in only when both are set. |
+| `SMTP_USER`, `SMTP_PASSWORD`, `BREVO_API_KEY`, `SENDGRID_API_KEY`, `RESEND_API_KEY` | empty | Mail providers. Without one, sign-up and password reset answer 503 (`GET /auth/capabilities` says which are available) and administrators create accounts. No container on the server can reach a mail provider; see below. |
 
 ## Alerts, notifications, retention
 
@@ -91,6 +92,10 @@ Generate a secret with
 | `CHIMERA_URL`, `CHIMERA_MODEL`, `CHIMERA_TIMEOUT` | empty, `wolfram` on the server, `300` | The language model (stage 2): an OpenAI-compatible endpoint, its name, seconds per call. Empty disables the stage. |
 | `CHIMERA_MAX_TOKENS`, `CHIMERA_MAX_TRANSCRIPT_CHARS` | `600`, `6000` | Answer length; transcript sent. |
 | `REPORT_MODEL_WAIT_SECONDS` | `420` | How long a report waits for the language model while the queue is using it. |
+| `REPORT_ORGANISATION`, `REPORT_PROJECT`, `REPORT_PREPARED_FOR` | empty | Lines on the report's cover. An empty one is left out. |
+| `REPORT_RECIPIENTS`, `REPORT_CC` | empty | Recipients of the memo, as `Name <address>; Name <address>`. The first are also in the approval table. |
+| `REPORT_CONTACT_EMAIL` | empty | Point of contact. Empty: the address of whoever asked for the report. |
+| `REPORT_CLASSIFICATION` | empty | The marking. Empty: TLP:AMBER, or TLP:RED for the administrator's export with credentials. |
 | `DECIDER_URL`, `DECIDER_MODEL`, `DECIDER_TIMEOUT` | empty, `kev-4b`, `120` | The decision model (triage and technique checks): a llama.cpp server with `/v1/systemone`. Empty disables it. |
 | `DECIDER_MAX_TRANSCRIPT_CHARS` | `3000` | Transcript the decision model reads. |
 | `DECIDER_SKIP_THRESHOLD`, `DECIDER_ESCALATE_THRESHOLD` | `0.85`, `0.6` | Probability needed to skip the language model (rules must agree), and to send a session the rules skipped. |
@@ -118,7 +123,9 @@ Generate a secret with
 | `HONEYPOT_SSH_PORT`, `_TELNET_PORT`, `_FTP_PORT`, `_HTTP_PORT`, `_HTTPS_PORT` | `2222`, `2323`, `2121`, `8080`, `8443` | Listener ports inside the container. |
 | `HONEYPOT_BIND_ADDRESS` | `0.0.0.0` | Address the decoys bind. |
 | `HONEYPOT_CONTROL_BIND`, `HONEYPOT_CONTROL_PORT` | `0.0.0.0`, `8000` | Control API. The server binds it to the engine's `hs-control` address, a sensor to loopback (*compose*). |
-| `HONEYPOT_FTP_PASV_PORTS`, `HONEYPOT_FTP_PASV_ADDRESS` | `50000-50019`, empty | Passive FTP range (the compose files publish `50000-50009`) and advertised address (`PUBLIC_IP` on the server). |
+| `HONEYPOT_HOST_PROTOCOLS` | empty | What the host is said to run besides `HONEYPOT_PROTOCOLS`, when another engine at the same public address serves it. The shell then shows those ports open and those daemons running. Both compose services of the server set it. |
+| `HONEYPOT_SHARED_DIR` | empty | A directory two engines of one host share, so that a page written in the shell of one is served by the other, and its requests show in `access.log`. Its parts `site` and `asked` are written by one engine each; the server's compose file mounts each read-only in the other. Empty: nothing is shared. |
+| `HONEYPOT_FTP_PASV_PORTS`, `HONEYPOT_FTP_PASV_ADDRESS` | `50000-50019`, empty | Passive FTP range (the compose files publish `50000-50009`) and advertised address (`PUBLIC_IP` on the server). The shell also gives this address to `curl ifconfig.me`, `dig myip.opendns.com` and similar; while it is empty, those services do not answer. |
 | `HONEYPOT_TLS_CERT`, `HONEYPOT_TLS_KEY` | generated at start | HTTPS decoy certificate; the installers create a persistent one. |
 | `HONEYPOT_SSH_PROFILE` | `openssh-8.2p1-ubuntu` | The OpenSSH release imitated (banner and key exchange together). |
 | `HONEYPOT_MAX_CONN_PER_IP`, `HONEYPOT_RATE_LIMIT`, `HONEYPOT_MAX_CONNECTIONS` | `5`, `60`, `500` | Concurrent connections per address, connections per minute, and total. |
@@ -131,17 +138,19 @@ Generate a secret with
 | `HONEYPOT_ANTI_FINGERPRINT`, `HONEYPOT_ADAPTIVE_RESPONSE` | `true`, `true` | Reply jitter, and response shaping. Banners always come from the host identity whatever these are set to. |
 | `HONEYPOT_RESPONSE_DELAY_MIN`, `HONEYPOT_RESPONSE_DELAY_MAX` | `0.001`, `0.006` | Bounds, in seconds, of the random delay added to HTTP and FTP replies. |
 | `HONEYPOT_SSH_FAIL_DELAY`, `HONEYPOT_TELNET_FAIL_DELAY`, `HONEYPOT_FTP_FAIL_DELAY` | `2.175`, `2.885`, `3.031` | Seconds before a wrong password is refused, as measured on the real OpenSSH, telnetd and vsftpd (the ProFTPD identity does not pause, as ProFTPD did not). Capped at 30 s; off when `HONEYPOT_ANTI_FINGERPRINT` is false. |
+| `HONEYPOT_TELNET_PATIENCE` | `10` | Seconds after which a Telnet client that answers none of the options gets the login prompt all the same. telnetd leaves such a client waiting for good, and a bot on a plain socket would then try no password; `0` does as telnetd does. |
 | `HONEYPOT_FAIL_DELAY_MAX_PENDING` | `256` | Refusals that may be waiting out that pause at once; past it they go out without it, so a flood of wrong logins cannot pile up timers. |
 | `HONEYPOT_AI_CANARY` | `true` | Plants a note addressed to automated assistants; a session acting on it raises `ai_canary_triggered`. |
 | `HONEYPOT_HTTP_AI_CANARY_UPSTREAM` | `false` | Also add the web canary's note to HTML pages served by the real application behind the decoys. |
-| `HONEYPOT_ACCEPTED_LOGIN_TTL` | `604800` | Seconds a source let in with a guessed password is let in again with it. |
+| `HONEYPOT_ACCEPTED_LOGIN_TTL` | `604800` | Seconds a source let in with a guessed password is let in again with it, and for which what it changed on the machine is there when it comes back (in memory only). |
 | `HONEYPOT_ENABLE_ISOLATION`, `HONEYPOT_DOCKER_NETWORK` | `true`, `honeypot_isolated` | The engine's self-checks, and the network they refer to. |
 | `HONEYPOT_ISOLATION_CHECK_INTERVAL` | `600` | Seconds between isolation re-checks reported in the heartbeat; 0 checks once. |
 | `HONEYPOT_HEARTBEAT_INTERVAL` | `60` | Seconds between heartbeats. |
 | `HONEYPOT_CAPTURE_DIR`, `HONEYPOT_FILE_CAPTURE_DIR` | `./data/sessions`, `./data/uploads` | Local copies, host keys, identity, the spool and the dead-letter directory (`spool/`, `failed/` under the first); raw uploads. |
 | `HONEYPOT_SPOOL_MAX_FILES`, `HONEYPOT_SPOOL_MAX_BYTES` | `5000`, 512 MiB | Bounds on sessions waiting for the backend. |
 | `HONEYPOT_CAPTURE_RETENTION_DAYS`, `HONEYPOT_UPLOAD_RETENTION_DAYS` | `7`, `30` | Pruning of the engine's local session copies and raw uploads. |
-| `HONEYPOT_UPLOAD_FORWARD_MAX_BYTES`, `_SESSION_BYTES` | 8 MiB, 24 MiB | Largest file, and most per session, forwarded to the backend. |
+| `HONEYPOT_CAPTURE_MAX_BYTES`, `HONEYPOT_UPLOAD_MAX_BYTES` | 1 GiB, 2 GiB | The most those two directories may take. The oldest files go first, whatever their age; `0` sets no limit. |
+| `HONEYPOT_UPLOAD_FORWARD_MAX_BYTES`, `HONEYPOT_UPLOAD_FORWARD_SESSION_BYTES` | 8 MiB, 24 MiB | Largest file, and most per session, forwarded to the backend. |
 | `HONEYPOT_ALLOW_DEFAULT_TOKEN` | `false` | Start despite the published default ingest token. Never outside a throwaway test. |
 
 ## Self-hosted deployment (`deploy/server/.env`, read by the host scripts and Compose)

@@ -2,6 +2,147 @@
 
 ## Unreleased
 
+- **The shell is rebuilt and held to a real Ubuntu 20.04.** One parser and
+  one executor replace pattern matching on whole lines: pipes, redirections,
+  loops, functions, substitutions, `awk`, `sed`, jobs and signals behave as
+  bash's do. The disk, `/etc`, the package database and the usage texts of
+  1,271 programs are recorded from the real release. 1,670 command lines with
+  the real server's answers are part of the tests. Over SSH, answers to
+  held-out lines of real attackers are consistent with a server for 98.6% of
+  them, from 39.1%. That is measured one command at a time and without a
+  terminal; `docs/evaluation/real-attacks` says what it leaves out.
+- A session with a terminal behaves like one, over SSH and Telnet: line
+  editing, history, tab completion, Ctrl-C, Ctrl-Z and jobs, `sudo` and `su`
+  asking for a password, and `vi`, `nano`, `less`, `top` and `watch` on the
+  whole screen. A password typed at such a prompt is reported as
+  `credential_entered`.
+- `wget`, `curl` and BusyBox's `wget` say what the real ones say, with or
+  without a terminal, and follow their options for names, directories, logs,
+  headers and `-w`. A bot used to be shown the progress bar that only a
+  terminal gets.
+- `busybox` has the 263 applets Ubuntu builds and no others. `tftp` and
+  `ftpget` exist only there; the address is recorded even when the command is
+  not found.
+- Error text goes to standard error over SSH. It went to standard output,
+  which any client could see.
+- Files sent down the connection (`cat > x`, `tee`, `tar x`, `scp -t`) are
+  kept as evidence, and still are when the connection drops half way. So is
+  any file holding a visitor's text, however it was written, and a line that
+  was typed but not finished (`unfinished_line`).
+- A visitor who comes back from the same address finds the machine as they
+  left it for `HONEYPOT_ACCEPTED_LOGIN_TTL`: files, accounts, passwords, SSH
+  keys and scheduled jobs. Coming in with a key or a password planted earlier
+  is reported (`returning_visitor`) and counts as persistence.
+- A downloaded file holds something that fits its name, so that every program
+  says the same about it. `crontab` and `/etc/cron.d` jobs run, the system
+  logs and `/proc/uptime` follow the visitor, and history expansion (`!!`)
+  and `htop` work.
+- SFTP and `scp` answer as OpenSSH's do: modes, times, appending, renaming,
+  and the messages for what is refused.
+- What one visitor can use is bounded: memory and channels per connection,
+  compressed data that expands, endless lines, and the disk
+  (`HONEYPOT_CAPTURE_MAX_BYTES`, `HONEYPOT_UPLOAD_MAX_BYTES`).
+- All connections of one address are on one machine while they are open: a
+  second window sees the first one's files, jobs, services and terminals, and
+  can end them. FTP shows `/srv/ftp` of that machine, and the web server sends
+  what is in its web root and writes `access.log` there.
+- One address can no longer take the engine's time from the others. Its
+  shells share one turn, and each gives way after a few milliseconds: with 40
+  endless loops from one address, the longest wait for a web page fell from
+  18.9 s to 0.7 s.
+- The password in the web application's `.env` and in the shell history opens
+  a MySQL server with that application's tables. Queries, dumps, new users
+  and a dropped database behave as on the real one, and what was done is
+  still there at the next visit. Every statement is recorded.
+- What a visitor stores in MySQL is kept as a database, not as a list of
+  statements to repeat: coming back costs nothing, one visitor can store
+  2 MiB and all together 32 MiB. `ALTER TABLE` and `RENAME TABLE` work.
+- A host has the packages of the services it runs: `dpkg -l`, `dpkg -L`,
+  `dpkg.log`, `/etc/nginx`, `/etc/apache2` and `/etc/php` are the real
+  packages', Apache serves the distribution's start page and icons, and `php`
+  runs small scripts.
+- Each host has one to four accounts of its own. `/etc/passwd` used to list
+  the names that brute-force lists try; such a name now exists only for the
+  visitor who logged in with it.
+- `/proc/<pid>` is complete for every process and refuses other users what
+  the kernel refuses them. `/var/log` holds the rotated logs of the last days
+  and weeks, with strangers' failed logins in `auth.log`.
+- The shell's engine and the website's engine of the server deployment show
+  one host: each knows what the other serves (`HONEYPOT_HOST_PROTOCOLS`), and
+  changes below `/var/www` and the web server's `access.log` are shared
+  through a small volume (`HONEYPOT_SHARED_DIR`).
+- While the backend hangs, at most 48 MiB of finished sessions wait in memory;
+  the rest wait on the disk, where all of them already were.
+- What a file inside an archive talks to is reported for the archive and
+  reaches the indicator feed. Padding, a corrupt member or a cut-off upload no
+  longer hides the script beside it, and the report says how many files were
+  not looked into. Patterns over a script's text take time in proportion to
+  its length. A script that kills a miner is no longer called one.
+- `deploy/node/bootstrap.sh` moves SSH on Ubuntu 24.04, where systemd holds
+  the port, and checks that the new port answers before it goes on. The
+  package names for Docker Compose are the ones Debian and Ubuntu use.
+- `openssl enc` encrypts and decrypts, so a packed loader unpacks and is
+  read. `zip`, `gzip -l`, `stty`, `time`, `nginx -T`, `apache2ctl -S`,
+  `mysqldump`, `mysqladmin` and `snap` answer as the real ones do; `find` and
+  `grep -r` cover the whole disk and say what they may not read; `dmesg`
+  shows a full start of this machine.
+- `curl` and `wget` follow redirects, ranges and compression work, and about
+  thirty well-known sites answer as they do. Every other site used to be
+  "Welcome to nginx!".
+- A Telnet client that ignores the opening options is shown the login prompt
+  after `HONEYPOT_TELNET_PATIENCE` seconds. It was shown nothing.
+- Requests that exploit a web application (code injection, deserialisation,
+  known vulnerable paths) are recognised as attacks and mapped to ATT&CK.
+  They were classed as benign.
+- Addresses and names that belong to everyday services are no longer
+  reported as indicators, and are not in the CEF and STIX exports. The CEF
+  header is escaped as the format asks.
+- Passwords in commands and evidence are masked for accounts that may not
+  read credentials.
+- A program in Python, Perl, PHP or awk that needs something of the host is
+  run again from the start with the answer. Each run is now told what the
+  first was, also about files the program has changed since, so nothing is
+  fetched, written or reported twice. Such a program is held to 96 MiB of
+  growth as well as to its time.
+- A session whose commands or uploads hold bytes that are no text is
+  delivered. The backend used to refuse it for ever.
+- The small PHP has functions, `switch`, `try`, files, `list()`, references
+  and the real one's warnings and parse errors, checked against 28 programs
+  run by the packaged PHP 7.4.
+- Processes a visitor starts show the file they run from, their directory and
+  their own number: `/proc/$!/exe`, `$PPID` in a script, `getppid()`.
+- `/lib/modules`, `modinfo`, `modprobe`, `insmod`, `rmmod` and `lsmod` know
+  the modules of Ubuntu's kernel. A module a visitor brings is refused.
+  `strace` and `ltrace` are refused too, and `ptrace_scope` says why.
+- Every host is a guest of KVM. Some claimed VMware or a cloud beside disks
+  and drivers only KVM has.
+- `chattr +a` lets a file grow and nothing else; `lsattr` shows both marks.
+- `mysqlshow`, `SHOW TABLE STATUS`, `SHOW FULL COLUMNS`, `^` and division
+  answer as MySQL's do.
+- What a page, report or transcript leaves out of a long session is stated,
+  and a payload's page lists the files analysed inside it.
+- The volume the two engines of the server share is now two, each written by
+  one engine and read-only for the other.
+- `HONEYPOT_BANNER_ROTATION` is gone. Nothing read it.
+- `crontab`, `dpkg`, `apt`, `date`, `kill` and `python -c`/`perl -e`
+  one-liners are answered from the emulated host's own state. Nothing a
+  visitor sends is executed.
+- A connection opened from the shell (`/dev/tcp`) is reported to the backend
+  as `outbound_connection_attempt`: evidence of a reverse shell, an indicator,
+  and a line in the console.
+- The rules recognise files received over the connection, programs run from
+  unusual places, killed processes, shutdowns, deleted tools and software
+  checks. Against sessions labelled by outside experts, pooled F1 on held-out
+  campaigns rose from 0.68 to 0.79; for Defense Evasion alone it fell from
+  0.41 to 0.38.
+- The behaviour clusters use what a session did, not only how long it took.
+  On real sessions the old ones put 97% in one group.
+- A script fetched and handed to a shell is recognised however it is
+  written, and an administrator's ordinary work is no longer shown as high
+  severity.
+- `independent_findings` counts each finding once.
+- New: `tools/real_attacks`, `app.tools.eval_expert_tactics` and
+  `app.tools.eval_behaviour`, with results in `docs/evaluation/real-attacks`.
 - PostgreSQL refuses TLS versions older than 1.3
   (`ssl_min_protocol_version=TLSv1.3`). Plaintext connections were already
   rejected by `pg_hba.conf`, and every client already negotiated TLS 1.3.

@@ -175,19 +175,23 @@ Stated plainly, because a honeypot's numbers are easy to overstate.
 | **Containment** | The firewall rules are tested with real connections in a model of the deployment's networks (`deploy/server/tests/egress-netns-test.sh`, 44 checks) and the installer probes the real thing on every run. Installed on the reference server on 11 November 2026, where the installer's probe passed: from inside each engine, the ingest endpoint and nothing else. |
 | **Capture pipeline** | Exercised end to end by `controlled-test.sh`, with the team's own traffic. **No internet attack has been recorded.** |
 | **Flow classifier** | 0.9967 accuracy on a random per-flow split of CIC-IDS2017. On the deployment it labelled all five controlled attack sessions benign. **Not validated for honeypot traffic.** |
-| **Rules** | Carry the verdict where the flow model does not. Measured only on synthetic transcripts written around the same patterns. |
+| **Shell emulation** | Over SSH, answers 98.6% of 138 held-out command lines from real attacks consistently with a real Ubuntu 20.04; before the shell was rebuilt, 39.1%. On the 108 where Cowrie 3.1.14 can be compared fairly: 98.1%, Cowrie 87.0%. One command at a time, without a terminal; 117 of 667 lines could not safely be compared, and only 33 of the 138 are unlike every line it was improved on (97.0%). [Method and limits](docs/evaluation/real-attacks/README.md). |
+| **Rules** | Carry the verdict where the flow model does not. Against 145 held-out real sessions with expert ATT&CK labels: pooled F1 0.79 as ATT&CK files the tactics, 0.88 as the corpus does. |
 | **Decision model** | AUC 0.983 on technique checks, from 24 synthetic transcripts with question wording and threshold tuned on the same set (0.957 before tuning). Triage accuracy is uninformative (labels 23 to 1). **Not validated on captured sessions.** |
 | **Language model** | No accuracy measurement in this repository; see its own [model card](https://github.com/mandoof1/wolfram). |
-| **Anomaly detection, clustering** | A synthetic bootstrap, and never fitted, respectively. **No claim.** |
+| **Anomaly detection, clustering** | Not fitted on this deployment's sessions yet: a synthetic bootstrap, and nothing, until enough are captured. Fitted on one real day from another honeypot, the clusters agree with later days' campaigns at an adjusted Rand index of 0.66 to 0.69. |
 | **Latency (NFR-2)** | Verdict within 200 ms of session end up to 10 concurrent sessions on the reference host, with a load generator on the same host. |
-| **Availability, usability, comparison with Cowrie, fingerprint audit, AI-canary and injection robustness** | **Not yet measured.** The protocol for each is fixed in advance in the [evaluation plan](docs/EVALUATION_PLAN.md). |
+| **Fingerprint audit** | The decoys were compared with the real OpenSSH, vsftpd, ProFTPD, telnetd, nginx and Apache before and after a round of fixes. [Both comparisons](docs/evaluation/fingerprint/README.md). |
+| **Availability, usability, side-by-side capture with Cowrie, AI-canary and injection robustness** | **Not yet measured.** The protocol for each is fixed in advance in the [evaluation plan](docs/EVALUATION_PLAN.md). |
 
 ## Evaluation
 
 Measured on the reference server (8 cores) on 2026-10-05 and 2026-10-08.
 Every figure comes from a JSON file in
 [`docs/evaluation/`](docs/evaluation/README.md), which also lists the threats
-to the validity of each. None of it is real attack traffic.
+to the validity of each. None of it is real attack traffic. The later
+measurements against attacks other honeypots captured are in
+[`docs/evaluation/real-attacks/`](docs/evaluation/real-attacks/README.md).
 
 **Stage-1 classifier.** Random Forest on CIC-IDS2017, using 2,391,461 flows after
 de-duplication, with a random 80/20 split per flow (478,293 held out).

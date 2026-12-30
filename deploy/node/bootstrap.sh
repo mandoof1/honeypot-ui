@@ -39,10 +39,12 @@ missing=()
 for bin in docker nft python3 openssl curl; do
   command -v "$bin" >/dev/null 2>&1 || missing+=("$bin")
 done
-docker compose version >/dev/null 2>&1 || missing+=("docker-compose-plugin")
+docker compose version >/dev/null 2>&1 || missing+=("docker compose (version 2)")
 if [[ ${#missing[@]} -gt 0 ]]; then
   echo "Missing: ${missing[*]}" >&2
-  echo "On Debian or Ubuntu: apt install docker.io docker-compose-plugin nftables python3 openssl curl" >&2
+  echo "Ubuntu 22.04/24.04: apt install docker.io docker-compose-v2 nftables python3 openssl curl" >&2
+  echo "Debian 13:          apt install docker.io docker-compose nftables python3 openssl curl" >&2
+  echo "Debian 12 has no Compose 2 of its own; use Docker's packages: https://docs.docker.com/engine/install/debian/" >&2
   exit 1
 fi
 [[ -f "$ENV_FILE" ]] || { echo "No $ENV_FILE: cp .env.example .env and fill it in first." >&2; exit 1; }
@@ -65,6 +67,25 @@ sys.exit(0 if address.version == 4 and overlay else 1)
 PY
 echo "    sensor $(value HONEYPOT_NODE_NAME) -> ${ingest_addr}:${ingest_port}, decoys on ${bind_addr}"
 
+# Have the SSH daemon listen where its configuration now says. On Ubuntu
+# 24.04 systemd holds the listening socket (ssh.socket) and derives its ports
+# from sshd_config at a daemon-reload; restarting the service alone would
+# leave port 22 taken and the new port closed. Sessions that are open survive
+# all of this.
+apply_sshd() {
+  sshd -t || { echo "sshd refuses its configuration; nothing restarted." >&2; exit 1; }
+  systemctl daemon-reload
+  if systemctl is-active --quiet ssh.socket; then
+    systemctl stop ssh.service 2>/dev/null || true
+    systemctl restart ssh.socket
+    systemctl start ssh.service
+  else
+    systemctl restart ssh 2>/dev/null || systemctl restart sshd
+  fi
+}
+# By name: on a second run it is the decoy that has port 22.
+sshd_listens() { ss -Htlnp "sport = :$1" | grep -qE '"(sshd|systemd)"'; }
+
 echo "==> 2/4  Moving the real SSH daemon to port ${REAL_SSH_PORT}"
 if ! grep -qE "^Port ${REAL_SSH_PORT}\b" /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null; then
   install -d -m 0755 /etc/ssh/sshd_config.d
@@ -72,8 +93,11 @@ if ! grep -qE "^Port ${REAL_SSH_PORT}\b" /etc/ssh/sshd_config /etc/ssh/sshd_conf
   # is typed in is never cut off.
   printf '# HoneySentinel: real administrative SSH\nPort %s\nPort 22\n' "${REAL_SSH_PORT}" \
     > /etc/ssh/sshd_config.d/10-honeysentinel.conf
-  systemctl restart ssh 2>/dev/null || systemctl restart sshd
+  apply_sshd
 fi
+for _ in 1 2 3 4 5; do sshd_listens "${REAL_SSH_PORT}" && break; sleep 1; done
+sshd_listens "${REAL_SSH_PORT}" \
+  || { echo "sshd does not listen on port ${REAL_SSH_PORT}. Port 22 still works; see: systemctl status ssh ssh.socket" >&2; exit 1; }
 cat <<EOF
 
   *** OPEN A SECOND TERMINAL NOW AND CONFIRM THIS WORKS: ***
@@ -89,7 +113,12 @@ read -r -p "Confirmed you can log in on ${REAL_SSH_PORT}? [yes/NO] " ok
 # Only now is 22 released, so the decoy can bind it.
 printf '# HoneySentinel: real administrative SSH (port 22 is the decoy)\nPort %s\n' "${REAL_SSH_PORT}" \
   > /etc/ssh/sshd_config.d/10-honeysentinel.conf
-systemctl restart ssh 2>/dev/null || systemctl restart sshd
+apply_sshd
+for _ in 1 2 3 4 5; do sshd_listens 22 || break; sleep 1; done
+if sshd_listens 22; then
+  echo "sshd still has port 22, so the decoy could not bind it. See: ss -tlnp 'sport = :22'" >&2
+  exit 1
+fi
 
 echo "==> 3/4  Egress firewall"
 # The server's script and units, with this sensor's profile: everything the

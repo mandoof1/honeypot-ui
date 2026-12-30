@@ -29,6 +29,14 @@ order, whether the connection closes). "Match" means identical for
 structured values and byte-for-byte for raw replies. Timing rows are recorded
 in the files and are not counted here.
 
+**Since then.** On 2026-12-31 the current decoys were probed again on the
+development machine and compared with the real daemons' recorded answers from
+the second run. OpenSSH, telnetd, vsftpd, ProFTPD and nginx match as often as
+above. Apache matches in 78 of 86: a host with Apache now serves the
+distribution's own start page, as the reference does. The eight left are the
+error pages, which print the server's address, and the order of methods in
+`Allow`. The files in this directory are those of the two dated runs.
+
 ## What the first run found
 
 The first run is the first time the decoys were compared with anything.
@@ -62,9 +70,10 @@ algorithm lists alone. Those did match. What did not:
 - **ProFTPD** (2): the two `help` replies end with a line naming the host; the
   decoy names its own, the reference its container.
 - **Apache** (21): all are content or the host's address, not behaviour. The
-  decoy serves its own 720-byte page where the reference serves the
-  distribution's 10,918-byte default page, which changes `Content-Length`
-  and the body on every request for `/`; the error pages differ by one byte
+  decoy of that run served its own 720-byte page where the reference serves
+  the distribution's 10,918-byte default page, which changes `Content-Length`
+  and the body on every request for `/` (13 of the 21, gone since); the error
+  pages differ by one byte
   because they print the server's address; and the order of methods in
   `Allow` differs because Apache's comes from a hash seeded per process.
 - **vsftpd** and **nginx**: nothing.

@@ -1,0 +1,219 @@
+set -e; false; echo no
+set -e; false || echo ok; echo yes
+set -e; if false; then echo a; fi; echo yes
+set -e; ! true; echo yes
+set -e; f() { false; echo inner; }; f; echo no
+set -e; (false; echo no); echo no
+set -e; x=$(false); echo no
+set -e; while false; do :; done; echo yes
+set -e; true && false; echo no
+set -e; false && true; echo yes
+set -e; nosuch; echo no
+set -eu; echo "$-" | grep -c e
+set +e; false; echo yes
+set -o errexit; false; echo no
+bash -e -c 'false; echo no'; echo $?
+sh -ec 'echo a; false; echo no'; echo $?
+bash -x -c 'echo a; X=1; echo "b c" $X'
+sh -xc 'echo a $((1+1))'
+set -x; cd /tmp; pwd; set +x; echo quiet
+set -x; for i in 1 2; do echo $i; done
+set -o pipefail; false | true; echo $?
+false | true | false; echo ${PIPESTATUS[@]} ${PIPESTATUS[0]}
+true | false; echo $?
+trap 'echo bye' EXIT; exit 3
+trap 'echo bye' 0; false
+trap 'echo bye' EXIT; trap - EXIT; echo hi
+sh -c 'trap "echo bye" EXIT; echo hi'
+(trap 'echo sub' EXIT; echo in); echo out
+trap '' INT TERM; echo ok
+trap 'rm -f /tmp/a' EXIT; touch /tmp/a; ls /tmp/a
+alias x='echo hi'; alias x; x
+alias nosuch
+unalias nosuch
+PATH=/tmp; ls
+PATH=/usr/bin; ls -d /etc
+PATH=; ls
+PATH=/bin:/sbin; which ls; ls -d /etc
+export PATH=/nope; echo builtin; cat /etc/issue.net
+cp /bin/echo /tmp/e; /tmp/e hi; PATH=/tmp:$PATH e there
+cp /bin/cat /tmp/dog; chmod 700 /tmp/dog; /tmp/dog /etc/issue.net; ls -l /tmp/dog | cut -c1-10
+cp /bin/busybox /tmp/bb; /tmp/bb echo hi; /tmp/bb nosuchapplet
+printf '#!/bin/sh\necho ran $1\n' > /tmp/r; chmod +x /tmp/r; PATH=$PATH:/tmp; r x
+printf '#!/bin/sh\necho ran\n' > /tmp/r; /tmp/r; sh /tmp/r; bash /tmp/r
+printf 'echo ran $0 $#\n' > /tmp/r; . /tmp/r; source /tmp/r a b
+echo ~root ~nobody/x ~nosuch "~" '~' ~daemon a~
+echo $((1+)) x; echo no
+echo $((1 2)); echo no
+echo $((08)); echo no
+echo $((1/0)) || echo rescued
+echo $(( )) $((2**3)) $((0x1f)) $((010)) $((5%3)) $((1<<4)) $((~1)) $((!0))
+echo $((a=5)) $a $((a++)) $a $((++a)) $((a-=2)) $((a>3?1:2))
+((1/0)); echo $?
+((0)); echo $?
+let a=1 b=2+3; echo $a $b
+let 0; echo $?
+P=/a:/b:/c:/d; IFS=:; for p in $P; do echo $p; done | head -3
+IFS=:; x="a:b::c"; for p in $x; do echo "[$p]"; done
+IFS=,; set -- a b c; echo "$*"; echo "$@"
+IFS=, read a b c <<< "1,2,3,4"; echo "$a|$b|$c"
+x="a  b   c"; echo $x; echo "$x"
+cat${IFS}/etc/issue.net
+{cat,/etc/issue.net}
+c'a't /etc/issue.net; "cat" /etc/issue.net; \cat /etc/issue.net; ca$@t /etc/issue.net; c$()at /etc/issue.net
+X=cat; $X /etc/issue.net; Y="cat /etc/issue.net"; $Y
+a=(1 2 "3 4"); echo ${#a[@]} ${a[2]} ${a[-1]}; for i in "${a[@]}"; do echo "<$i>"; done
+a=(x); a+=(y z); echo ${a[@]} ${!a[@]}
+declare -A m; m[k]=v; m[j]=w; echo ${m[k]} ${#m[@]}
+x=abc; echo ${x:1} ${x:0:1} ${x: -1} ${x/b/X} ${x//[ac]/-} ${x%c} ${x#a} ${x^} ${x^^}
+x=/a/b.tar.gz; echo ${x##*/} ${x%/*} ${x%%.*} ${x%.*} ${x##*.}
+echo ${nosuch:-d} ${nosuch-d} "${nosuch:+s}" ${nosuch:=set} $nosuch
+echo ${nosuch:?missing}; echo no
+x=1; unset x; echo "[$x]" ${x-unset}
+readonly r=1; r=2; echo $r
+f() { local v=1; echo $v; }; v=0; f; echo $v
+f() { return 5; }; f; echo $?
+f() { echo $1 $# "$@"; }; f "a b" c
+f() { f2; }; f2() { echo deep; }; f
+echo a{1..5}b {a,b}{c,d} {01..03} {a..e} {5..1..2}
+echo "a\nb" 'c\nd' $'e\nf'
+echo -e "a\tb\x41\101\c"; echo z
+echo -n a; echo -en 'b\n'; echo -E 'c\n'; echo -- -n
+cat <<EOF; echo after
+printf '%s\n' "a b" c 'd'; printf '%s-%s\n' 1 2 3
+printf '%5s|%-5s|%05d|%+d|% d|%x|%X|%#x|%o|%e|%g|%c\n' a b 42 5 5 255 255 255 8 1234.5 0.00001 xyz
+printf '%b' 'a\tb\n'; printf '%q\n' "a b'c"; printf '%%\n'
+printf '%s' a b c; echo; printf 'x\n' a b
+printf '%d %d %d\n' 0x10 010 "'A"; printf '%.2f\n' 3.14159; printf '%.3s\n' abcdef
+printf '%*d|%-*d|\n' 5 42 5 42
+printf '\x41\u00e9\101\n'
+printf -v x '%03d' 7; echo $x
+printf '%z\n'
+case foo in f*) echo 1;;& *o) echo 2;; *) echo 3;; esac
+case "a b" in "a b") echo q;; esac; case x in [a-m]) echo l;; [n-z]) echo h;; esac
+[[ abc == a*c ]]; echo $?; [[ a < b && ! c < b ]]; echo $?; [[ -n $nosuch || -z $nosuch ]]; echo $?
+[[ 192.168.1.1 =~ ^([0-9]+)\.([0-9]+) ]]; echo ${BASH_REMATCH[1]} ${BASH_REMATCH[2]}
+[ -e /etc/passwd -a -d /etc ]; echo $?; [ a = a -o 1 -eq 2 ]; echo $?; [ -x /bin/sh ]; echo $?; [ -s /etc/issue ]; echo $?
+test 5 -gt 3 && echo gt; [ "$(id -u)" -eq 0 ] && echo root; [ $UID = 0 ] && echo uid
+i=0; until [ $i -ge 3 ]; do echo $i; i=`expr $i + 1`; done
+i=5; while ((i-- > 0)); do [ $((i%2)) -eq 0 ] && continue; echo $i; done
+for i in $(seq 1 3); do for j in a b; do [ $j = b ] && continue 2; echo $i$j; done; done
+for f in /etc/issue*; do echo $f; done; for f in /nope/*; do echo $f; done
+while read -r l; do echo "<$l>"; done < /etc/issue.net
+seq 5 | while read n; do [ $n = 3 ] && break; echo $n; done
+echo "a b c" | { read x y; echo "$y $x"; }
+echo 'a:b' | (IFS=: read p q; echo $q)
+printf 'l1\nl2\n' > /tmp/f; mapfile -t arr < /tmp/f; echo ${arr[1]} ${#arr[@]}
+eval 'x=5; echo $x'; eval "echo \$x"; e='echo a; echo b'; eval $e
+exec 3<>/tmp/x; echo hi >&3; cat /tmp/x; exec 3>&-
+echo out; echo err >&2
+{ echo out; echo err >&2; } 2>&1 | sort
+{ echo out; echo err >&2; } > /tmp/o 2>&1; cat /tmp/o
+{ echo out; echo err >&2; } 2>/dev/null
+echo a &> /tmp/o; cat /tmp/o; ls /nope &>> /tmp/o; wc -l < /tmp/o
+cat < /etc/issue.net | cat - /etc/issue.net
+diff <(echo a) <(echo b)
+cat <(echo a; echo b)
+echo $(echo a; echo b) "$(echo a; echo b)"
+echo `echo \`echo nested\``
+(exit 3) || echo $?; (exit 0) && echo zero
+true; echo $?; false; echo $?; nosuch 2>/dev/null; echo $?
+! grep -q root /etc/passwd; echo $?
+sleep 0; wait; echo done
+nohup echo a > /tmp/n 2>&1; cat /tmp/n
+nohup echo a 2>/dev/null
+command echo a; builtin echo b; command nosuch; builtin nosuch
+command -v ls cd nosuch if; command -V ls
+hash; hash -r; echo $?
+type nosuch; type -a echo
+getopts ab: o -a; echo $o
+shift; echo $?; shift 5; echo $?
+exit abc
+exit 256
+exit -1
+return 2
+export X=1 Y; env | grep '^[XY]='; export 1x=2
+X=1 bash -c 'echo $X'; X=1; bash -c 'echo [$X]'; export X; bash -c 'echo $X'
+bash -c 'echo $0 $@' a b c; bash -c; bash --version | head -1; bash -c 'echo a' -x
+bash /nope; sh /nope; bash -n /nope; bash /etc; sh -c ''
+echo 'echo hi $1' | bash -s arg; echo 'echo hi' | sh; echo 'exit 4' | bash; echo $?
+bash <<< 'echo a; nosuch; echo $?'
+printf 'echo a\nnosuch\nif\n' | bash
+printf 'echo a\n(\n' > /tmp/s; bash /tmp/s; sh /tmp/s
+printf 'set -e\necho a\ncd /nope\necho b\n' > /tmp/s; sh /tmp/s; bash /tmp/s; echo $?
+echo a; echo b & wait; echo c
+time -p true 2>/dev/null; echo $?
+umask 022; umask; umask -S; umask 077; touch /tmp/u; ls -l /tmp/u | cut -c1-10
+ulimit -s; ulimit -Hn > /dev/null; echo $?
+times | wc -l
+cd /nope; cd /etc/issue; cd /etc /tmp; cd ''; pwd; cd -; cd /usr/../etc/./; pwd
+cd /tmp; mkdir a; cd a; rm -rf ../a; pwd; ls
+pushd /tmp; popd; dirs
+echo a > /tmp/f; echo b >> /tmp/f; cat /tmp/f; > /tmp/f; wc -c < /tmp/f; : > /tmp/f
+echo a > /nope/f; echo $?; echo a > /tmp; echo $?; cat < /nope; echo $?
+noclobber=1; set -C; echo a > /tmp/f; echo b > /tmp/f; cat /tmp/f; echo c >| /tmp/f; cat /tmp/f
+echo \$HOME \\ "\$HOME" '\$HOME' "a\"b" a\'b
+echo a\
+echo "unterminated
+echo $HOME$PWD; echo ${HOME}x; echo "$HOME"/y; echo '$HOME'
+echo $RANDOM | grep -c '[0-9]'; echo $SECONDS; echo $LINENO; echo $BASH_VERSION; echo $SHLVL | grep -c .
+echo ${#PATH} | grep -c .; echo $PPID | grep -c .; echo $OSTYPE $HOSTTYPE $MACHTYPE; echo $EUID
+select x in a b; do echo $x; break; done < /dev/null
+while read -r a b; do echo "$b-$a"; done < <(printf '1 2\n3 4\n')
+bash <(echo 'echo from a descriptor')
+source <(echo 'x=5'); echo $x
+set -- a b c d; echo ${@:2} ${@:2:2} "${@: -1}" $#
+x=abcdef; i=2; echo ${x:$i:2} ${x:$((i+1)):1} ${x:i} ${x:0:-2}
+a=(one two three); echo "${a[@]:1}" "${a[@]/o/0}" ${#a[1]} "${a[-1]}"
+declare -A m=([x]=1 [y]=2); for k in "${!m[@]}"; do echo $k ${m[$k]}; done | sort
+declare -A m; m[a]=1; unset 'm[a]'; echo ${#m[@]}; declare -p m
+a=(1 2 3); unset 'a[0]'; echo ${a[@]}; b=("${a[@]}" 4); echo ${#b[@]}
+declare -i n=3+4; echo $n; declare -u s=abc; echo $s
+declare -r c=1; unset c; echo $c; c=2; echo not reached
+local x=1; echo $?
+f() { local a=1 b; b=2; g; echo $a$b; }; g() { a=9; echo in $a; }; f; echo "[$a$b]"
+while getopts 'ab:c' o; do echo "$o:$OPTARG:$OPTIND"; done; echo end
+set -- -a -b val -c rest; while getopts 'ab:c' o; do echo "$o:$OPTARG:$OPTIND"; done; shift $((OPTIND-1)); echo $@
+set -- -x -b; while getopts ':b:' o; do echo "$o:$OPTARG"; done
+set -- -x -b; while getopts 'b:' o; do echo "$o"; done
+exec 3< /etc/issue.net; read a <&3; echo "$a"; exec 3<&-; read b <&3; echo $?
+printf 'a\nb\nc\n' > /tmp/f; exec 4< /tmp/f; read -u 4 x; read y <&4; echo $x$y; cat <&4
+exec > /tmp/o; echo hidden; exec >&2; cat /tmp/o
+cat /tmp/f; echo x > /tmp/f; cat /tmp/f; echo y > /tmp/f; cat /tmp/f
+echo one > /tmp/f; cp /tmp/f /tmp/g; echo two > /tmp/f; cat /tmp/f /tmp/g
+echo a | tee /tmp/f; echo b | tee -a /tmp/f > /dev/null; cat /tmp/f; echo c | tee /tmp/f /tmp/g; cat /tmp/f /tmp/g
+false && echo x > /tmp/f; ls /tmp/f; true || echo y > /tmp/g; ls /tmp/g
+for i in 1 2 3; do echo $i >> /tmp/f; wc -l < /tmp/f; done
+sh -c 'echo a > /tmp/f; cat /tmp/f; echo b >> /tmp/f'; cat /tmp/f
+{ echo a; echo b >&2; echo c; } 2> /tmp/e > /tmp/o; cat /tmp/e /tmp/o
+{ echo a; ls /nope; } &> /tmp/o; cat /tmp/o
+set -u; echo ${x:-d}; echo $x; echo no
+set -u; echo "$@" $#; echo ${1:-none}; echo $1; echo no
+x=5; echo ${x:?no} ${y:=7} $y; echo ${z?}; echo no
+printf 'set -u\necho $nope\necho after\n' > /tmp/s; bash /tmp/s; echo $?; sh /tmp/s; echo $?
+printf 'readonly r=1\nr=2\necho after\n' > /tmp/s; bash /tmp/s; echo $?; sh /tmp/s; echo $?
+echo $((2**10)) $((10#08)) $((16#ff)) $((2#101)) $((1,2)) $((3>2?5:6)) $((x=4)) $x $((x+=2)) $((-7/2)) $((-7%3))
+echo $((0x)); echo no
+echo $((1/0)); echo no
+let a=1+2 b=a*2; echo $a $b; let c=0; echo $?
+[[ abc =~ b(c) ]] && echo ${BASH_REMATCH[0]} ${BASH_REMATCH[1]}; [[ abc =~ x ]]; echo $? ${#BASH_REMATCH[@]}
+s=a,b,,c; IFS=, read -ra p <<< "$s"; echo ${#p[@]} "${p[1]}" "${p[3]}"
+echo '  lead  trail  ' | while IFS= read -r l; do echo "[$l]"; done
+echo 'a\tb' | { read x; echo "$x"; }; echo 'a\tb' | { read -r x; echo "$x"; }
+echo 1 | { select x in a b; do echo "got $x"; break; done; }
+bash -n -c 'echo a; if'; bash -n -c 'echo a'; echo $?
+umask 027; mkdir /tmp/d; touch /tmp/d/f; ls -ld /tmp/d /tmp/d/f | cut -c1-10; umask u=rwx,g=,o=; umask
+ulimit -Hs; ulimit -s; ulimit -z; echo $?
+type -t ls cd if nosuch; type -p ls; type -P echo; type cd ls
+cd /tmp; mkdir -p x/y; pushd x; pushd y; dirs -p; popd; popd; popd
+cp /bin/busybox /tmp/echo; /tmp/echo hi there; cp /bin/busybox /tmp/busybox2; /tmp/busybox2 echo ok
+cd /tmp; dd if=/dev/zero of=z bs=1M count=3 2>&1 | head -2; ls -l z | cut -d' ' -f5; dd bs=x; dd foo; dd if=/dev/zero of=/nope/z count=1
+cd /tmp; echo abcdef > f; dd if=f of=g bs=1 skip=2 count=2 status=none; cat g; echo; dd if=g of=f conv=notrunc status=none; cat f; echo XY | dd of=h status=none; cat h
+echo "a b" > "/tmp/x y"; cat "/tmp/x y"; f="/tmp/x y"; cat "$f"; cat $f
+cd /etc; cd /; echo ~+ ~- a=~ "a"~; x=~/f; echo $x; y=a:~/b; echo $y
+exit 3 | true; echo $?; (exit 4); echo $?; true | exit 5; echo $?
+trap 'echo bye' EXIT; (echo sub); x=$(echo cmd); echo $x
+trap 'echo bye $?' EXIT; exit 4
+ls /nope 2>/dev/null; type ls; ls | cat >/dev/null; id >/dev/null; type id; hash; type cat; (df >/dev/null); type df; hash -r; hash; type ls; hash date nosuch; hash; type -t date; type -a id; hash -t date
+date>/dev/null; ls >/dev/null; id >/dev/null; uname >/dev/null; whoami >/dev/null; head </dev/null; hostname >/dev/null; sort </dev/null; wc </dev/null >/dev/null; hash; hash -d date; type date; hash -d zz; echo $?; hash -t id ls
+sh -c 'id >/dev/null; whoami >/dev/null; sort </dev/null; hash; type id; type cat'

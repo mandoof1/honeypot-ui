@@ -75,8 +75,10 @@ On the **VPS**:
    Ubuntu 22.04/24.04. Open TCP 21, 22, 23, 80, 443, 50000-50009 and your
    administrative SSH port in the provider's firewall.
 5. Install Docker, the Compose plugin and nftables
-   (`apt install docker.io docker-compose-plugin nftables`), and join the
-   overlay. Confirm the server's overlay address answers:
+   (Ubuntu: `apt install docker.io docker-compose-v2 nftables`; Debian 13:
+   `apt install docker.io docker-compose nftables`; Debian 12 has no Compose 2,
+   so use [Docker's own packages](https://docs.docker.com/engine/install/debian/)
+   and `apt install nftables`), and join the overlay. Confirm the server's overlay address answers:
    `curl -s -o /dev/null -w '%{http_code}\n' http://<INGEST_ADDR>:<INGEST_PORT>/health`.
 6. `sudo git clone https://github.com/mandoof1/honeypot-ui.git /opt/honeysentinel`
 7. `cd /opt/honeysentinel/deploy/node && sudo cp .env.example .env && sudo chmod 600 .env`,

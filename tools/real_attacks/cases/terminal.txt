@@ -1,0 +1,15 @@
+eval "$(TERM=xterm dircolors -b)"; mkdir /tmp/w; cd /tmp/w; mkdir d 'sp dir' st ow; chmod 1777 st; chmod o+w ow; touch f a.tar.gz p.jpg 'a b' "it's" 'q"x' x.sh s.mp3 zz.ZIP; chmod +x x.sh; cp /bin/true su; chmod 4755 su; ln -s f ln; ln -s nope br; ln -s /etc/passwd lp; mkfifo ff; ls --color=always; ls --color=always -F; ls -1 --color; ls --color=always -m; ls --color=always -d d f x.sh; ls --color=auto
+mkdir /tmp/w; cd /tmp/w; mkdir d; touch f a.tar.gz x.sh; chmod +x x.sh; ln -s nope br; export TERM=xterm; ls --color=always; LS_COLORS='di=35:*.gz=33' ls --color=always; TERM=dumb LS_COLORS= ls --color=always; ls --color=sometimes; echo $?
+TERM=xterm dircolors -b | md5sum; TERM=vt100 dircolors -b | md5sum; TERM=network dircolors -b; TERM=dumb dircolors -b; TERM=screen-256color dircolors -c | cut -c1-60
+cd /tmp; printf 'root\nxrootx root\nother\n' > g.txt; cp g.txt h.txt; grep --color=always root g.txt; grep --color=always -n root g.txt; grep --color=always root g.txt h.txt; grep --color=always -c root g.txt h.txt; grep --color=always -l root g.txt; grep --color=always -v root g.txt; grep --color=always -on root g.txt; grep --color=auto root g.txt; grep --colour=always -i 'ROOT\|x' g.txt; grep --color=always -A1 -n '^root' g.txt
+cd /tmp; printf 'a\nb\nc\nd\na\nb\n' > g.txt; grep --color=always -A1 a g.txt; grep --color=always -E 'a|b' g.txt; grep --color=always -w b g.txt; grep --color=always zz g.txt; echo $?
+mkdir /tmp/w; cd /tmp/w; mkfifo f; echo $?; test -p f && echo pipe; stat -c '%F %A %s' f; file f; ls -F; mkfifo f; mkfifo /nope/f; mkfifo; mkfifo -m 600 g; stat -c %a g; find . -type p | sort; rm f g; ls
+cd /tmp; mknod h p; stat -c '%F %a' h; mknod -m 666 i p; stat -c %a i; mknod j; mknod j q; mknod j b; mknod j p 1 2; mknod j c 1; mknod j q 1 2; mknod h p; mknod
+cd /tmp; mkfifo q; (echo hi > q &) ; cat q; rm q; echo done
+mkdir -p /tmp/w; cd /tmp/w; touch f; ln -s f l; ln -s n b; chmod 4755 f; [ -u f ] && echo u; [ -g f ] || echo ng; [ -h l ] && echo h; [ -L b ] && echo L; [ -e b ] || echo ne; [ -c /dev/null ] && echo c; [ -b /dev/null ] || echo nb; [ -S f ] || echo nS; [ -p f ] || echo np; [ -O f ] && echo O; [ -G f ] && echo G
+A=1; test -v A && echo set; test -v NOPE || echo unset; [ -t 0 ] || echo notty; [ -s /etc/passwd ] && echo s
+sh -c 'f( x'; echo $?; sh -c 'f('; echo $?; sh -c 'echo (a)'; echo $?; sh -c 'f(x)'; echo $?; sh -c 'f( ;'; echo $?; sh -c 'f()'; echo $?; sh -c 'a b(c)'; echo $?; sh -c 'f( ) ; echo'; echo $?
+sh -c 'f() echo hi; f; f'; echo $?; bash -c 'f() echo hi; f'; echo $?
+useradd bob; printf '\n' | chsh bob; tail -1 /etc/passwd | cut -d: -f1,7; printf '/bin/foo\n' | chsh bob; tail -1 /etc/passwd | cut -d: -f1,7; chsh -s /bin/bash bob; tail -1 /etc/passwd | cut -d: -f1,7; chsh -s /bin/bar bob; chsh nouser; echo $?
+mkdir /tmp/w; cd /tmp/w; stty size; tty; echo $COLUMNS$LINES; echo "[$PS1]"; alias; type ls; ls -C /etc/apt; sh -c 'echo "[$PS1]"'; bash -c 'echo "[$PS1]"'
+crontab -e < /dev/null; echo $?

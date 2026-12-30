@@ -1,0 +1,839 @@
+# Command lines whose answer depends on the program alone, not on the machine:
+# mistakes, missing operands, unknown names. record.py stores what a real
+# Ubuntu 20.04 says to each and the decoy repeats it. One per line, plain
+# words only: they are compared after the shell has split them.
+addgroup
+adduser root
+apropos
+apt foo
+apt install
+apt-cache
+apt-cache foo
+apt-get
+apt-get foo
+apt-get install nosuchpkg
+apt-get -y install nosuchpkg
+apt install nosuchpkg
+apt install -y nosuchpkg
+apt-key
+arp -x
+at
+at -x
+base64 -x
+base64 /nope
+basename -x
+blkid -z
+bunzip2 /nope
+busybox
+busybox --help
+busybox --list
+bzcat /nope
+cal 13 2020
+cat --nosuch
+chage
+chage nosuch
+chattr
+chattr +i
+chattr +i /nope
+chattr -i /nope
+chgrp
+chgrp nosuch /etc/passwd
+chgrp root
+chmod
+chmod +x
+chmod 777
+chmod 777 /nope
+chmod 999 /etc/passwd
+chmod zzz /etc/passwd
+chown
+chown nosuch /etc/passwd
+chown root
+chown root /nope
+chpasswd -x
+chroot
+chroot /nope
+chsh -s /bin/x nosuch
+chsh nosuch
+cmp
+cmp /etc/passwd
+column -x /nope
+comm
+comm /etc/passwd
+cp
+cp -r
+cp /etc/passwd
+cp /nope /tmp
+cp /nope1 /nope2 /etc/passwd
+crontab -x
+crontab /nope
+csplit
+curl
+curl --help
+curl --nosuch
+curl -V
+curl -x
+cut
+cut -d,
+cut -f
+cut -f0
+cut -z
+date --nosuch
+date -x
+dd --help
+debconf
+delgroup nosuch
+deluser nosuch
+df --nosuch
+df /nope
+diff
+diff /etc/passwd
+diff /nope /nope2
+dig -x
+dirname
+dmesg --nosuch
+docker
+dpkg
+dpkg -L nosuch
+dpkg -S nosuch
+dpkg -S /nope
+dpkg -i
+dpkg -i /nope.deb
+dpkg -l nosuch
+dpkg -s nosuch
+dpkg -x
+dpkg-query
+du --nosuch
+echo --nosuch
+egrep
+env --nosuch
+expand /nope
+expr
+factor abc
+fdisk
+fdisk -x
+fdisk /nope
+fgrep
+file
+file -z
+find -nosuch
+find / -nosuch
+find / -name
+find / -perm
+flock
+fmt /nope
+fold /nope
+free -x
+free --nosuch
+fuser
+fuser -x
+gawk
+getent
+getent nosuch
+getent passwd nosuch
+getfacl
+git
+git foo
+git clone
+git nosuch
+gpasswd
+gpg --nosuch
+grep
+grep -x
+grep -E
+grep --nosuch
+groupadd
+groupadd root
+groupdel
+groupdel nosuch
+groupmod
+groups nosuch
+gunzip /nope
+gzip -x
+head -c
+head -n
+head -n x
+head --nosuch
+hexdump -x /nope
+host
+hostname -x
+hostnamectl foo
+id -x
+id nosuch
+ifconfig -x
+ifconfig nosuch0
+ifup
+insmod
+insmod /nope.ko
+install
+install /nope
+iostat
+ionice -x
+ip
+ip foo
+ip link foo
+ip addr foo
+ip route foo
+ip help
+ip --help
+ip link show nosuch0
+ip a s nosuch0
+ip addr show nosuch0
+iptables
+iptables -L -z
+iptables -X nosuch -z
+iptables --nosuch
+join
+journalctl --nosuch
+kill
+killall
+killall -x
+killall nosuch
+last -z
+lastlog -z
+ldd
+ldd /nope
+less
+less /nope
+ln
+ln -s
+ln /nope
+locale-gen --nosuch
+logger --nosuch
+login -x
+look
+ls --nosuch
+ls -y
+ls /nope
+lsattr /nope
+lsblk /nope
+lsblk -z
+lscpu -z
+lsmod x
+lsof -z
+lspci -z
+lsusb -z
+man
+man nosuch
+md5sum /nope
+md5sum -x
+mkdir
+mkdir --nosuch
+mkfifo
+mkfs
+mkfs.ext4
+mknod
+mktemp -x
+modinfo
+modinfo nosuch
+modprobe
+modprobe nosuch
+modprobe -r nosuch
+more
+more /nope
+mount -x
+mount /nope
+mount nosuch
+mount /dev/sdz1 /mnt
+mv
+mv -x
+mv /etc/passwd
+mv /nope /tmp
+nano -x --nosuch
+nc
+nc -h
+nc -x
+nc -z
+nc -l
+netplan
+netplan foo
+netstat --nosuch
+nice -x
+nl /nope
+nohup
+nproc x
+nsenter
+nslookup -x
+od /nope
+openssl foo
+openssl version
+openssl rand
+passwd nosuch
+passwd -x
+passwd --nosuch
+paste /nope
+patch -x
+perl -v
+perl /nope
+pgrep
+pgrep -Z
+pidof
+ping
+ping -x
+ping -c
+pkill
+pkill -Z
+poweroff --nosuch
+printenv nosuch
+ps --nosuch
+ps -Z x y
+ps foo
+pstree -Z
+pvs --nosuch
+python3 -V
+python3 -Z
+python3 --nosuch
+python3 /nope
+readlink
+readlink /nope
+realpath
+renice
+rev /nope
+rm
+rm -r
+rm -x
+rm /nope
+rmdir
+rmdir /nope
+rmmod
+rmmod nosuch
+route foo
+route -x
+rsync
+rsync -x
+run-parts
+run-parts /nope
+scp
+scp /nope
+scp -x
+screen -ls
+screen -Z
+sed
+sed -x
+sed p /nope
+sed s/a/b/ /nope
+seq
+seq a
+seq x y
+service
+service nosuch
+service nosuch start
+service nosuch status
+service nosuch stop
+service nosuch restart
+setcap
+setfacl
+setsid
+sha1sum /nope
+sha256sum /nope
+shred
+shred /nope
+shuf /nope
+shutdown --nosuch
+sleep
+sleep -x
+sleep abc
+snap
+snap foo
+sort --nosuch
+sort /nope
+split /nope
+ss --nosuch
+ssh
+ssh -V
+ssh -x -Z
+ssh --help
+ssh-add -Z
+ssh-copy-id
+ssh-keygen -Z
+ssh-keygen -y -f /nope
+sshd
+sshd -x
+sshd --help
+start-stop-daemon
+stat
+stat /nope
+strace
+strings /nope
+stty --nosuch
+su nosuch
+su --nosuch
+sudo
+sudo -x
+sudo -V
+sum /nope
+swapoff
+swapoff /nope
+swapon /nope
+swapon -x
+sysctl
+sysctl nosuch
+sysctl -w
+sysctl -w foo
+sysctl -x
+systemctl foo
+systemctl --nosuch
+systemd-run
+tac /nope
+tail -n
+tail -n x
+tail /nope
+tail --nosuch
+tar
+tar --nosuch
+tar -x
+tar cf
+tar xf
+tar xf /nope
+tar tf /nope
+tar xzf /nope
+tar zxf /nope
+tar zxvf /nope
+tar xvf /nope
+tar xy
+tcpdump --nosuch
+tee --nosuch
+telnet -x
+test
+time
+timeout
+timeout 5
+timeout x ls
+tload -x
+tmux foo
+tmux ls
+touch
+touch --nosuch
+tr
+tr a
+tr -x
+traceroute
+truncate
+truncate -s
+tty x
+tune2fs
+ufw
+ufw foo
+umount
+umount /nope
+umount nosuch
+uname -x
+uname x
+uname --nosuch
+uniq /nope
+unlink
+unlink /nope
+unxz /nope
+unzip
+unzip /nope
+update-rc.d
+update-rc.d nosuch defaults
+update-rc.d nosuch remove
+update-rc.d foo
+uptime -x
+uptime x
+useradd
+useradd root
+useradd -x
+userdel
+userdel nosuch
+userdel -r nosuch
+usermod
+usermod nosuch
+usermod -x
+vi -x --nosuch
+view
+visudo -c
+visudo -x
+vmstat x
+vmstat -x
+w -x
+watch
+watch -x
+wc --nosuch
+wc /nope
+wget
+wget --nosuch
+wget -x
+wget -Z
+whatis
+whatis ls
+whatis nosuch
+whereis
+whereis nosuch
+which
+which nosuch
+who --nosuch
+whoami x
+whoami --nosuch
+xargs --nosuch
+xxd -x
+xxd /nope
+xz /nope
+yes --nosuch
+zcat /nope
+zgrep
+zip
+# BusyBox's applets have a help and usage of their own.
+busybox [ --help
+busybox [[ --help
+busybox acpid --help
+busybox adjtimex --help
+busybox ar --help
+busybox arch --help
+busybox arp --help
+busybox arping --help
+busybox ash --help
+busybox awk --help
+busybox basename --help
+busybox bc --help
+busybox blkdiscard --help
+busybox blockdev --help
+busybox brctl --help
+busybox bunzip2 --help
+busybox busybox --help
+busybox bzcat --help
+busybox bzip2 --help
+busybox cal --help
+busybox cat --help
+busybox chgrp --help
+busybox chmod --help
+busybox chown --help
+busybox chpasswd --help
+busybox chroot --help
+busybox chvt --help
+busybox clear --help
+busybox cmp --help
+busybox cp --help
+busybox cpio --help
+busybox crond --help
+busybox crontab --help
+busybox cttyhack --help
+busybox cut --help
+busybox date --help
+busybox dc --help
+busybox dd --help
+busybox deallocvt --help
+busybox depmod --help
+busybox devmem --help
+busybox df --help
+busybox diff --help
+busybox dirname --help
+busybox dmesg --help
+busybox dnsdomainname --help
+busybox dos2unix --help
+busybox dpkg --help
+busybox dpkg-deb --help
+busybox du --help
+busybox dumpkmap --help
+busybox dumpleases --help
+busybox echo --help
+busybox ed --help
+busybox egrep --help
+busybox env --help
+busybox expand --help
+busybox expr --help
+busybox factor --help
+busybox fallocate --help
+busybox false --help
+busybox fatattr --help
+busybox fdisk --help
+busybox fgrep --help
+busybox find --help
+busybox fold --help
+busybox free --help
+busybox freeramdisk --help
+busybox fsfreeze --help
+busybox fstrim --help
+busybox ftpget --help
+busybox ftpput --help
+busybox getopt --help
+busybox getty --help
+busybox grep --help
+busybox groups --help
+busybox gunzip --help
+busybox gzip --help
+busybox halt --help
+busybox head --help
+busybox hexdump --help
+busybox hostid --help
+busybox hostname --help
+busybox httpd --help
+busybox hwclock --help
+busybox i2cdetect --help
+busybox i2cdump --help
+busybox i2cget --help
+busybox i2cset --help
+busybox id --help
+busybox ifconfig --help
+busybox ifdown --help
+busybox ifup --help
+busybox init --help
+busybox insmod --help
+busybox ionice --help
+busybox ip --help
+busybox ipcalc --help
+busybox ipneigh --help
+busybox kill --help
+busybox killall --help
+busybox klogd --help
+busybox last --help
+busybox less --help
+busybox link --help
+busybox linux32 --help
+busybox linux64 --help
+busybox linuxrc --help
+busybox ln --help
+busybox loadfont --help
+busybox loadkmap --help
+busybox logger --help
+busybox login --help
+busybox logname --help
+busybox logread --help
+busybox losetup --help
+busybox ls --help
+busybox lsmod --help
+busybox lsscsi --help
+busybox lzcat --help
+busybox lzma --help
+busybox lzop --help
+busybox md5sum --help
+busybox mdev --help
+busybox microcom --help
+busybox mkdir --help
+busybox mkdosfs --help
+busybox mke2fs --help
+busybox mkfifo --help
+busybox mknod --help
+busybox mkpasswd --help
+busybox mkswap --help
+busybox mktemp --help
+busybox modinfo --help
+busybox modprobe --help
+busybox more --help
+busybox mount --help
+busybox mt --help
+busybox mv --help
+busybox nameif --help
+busybox nc --help
+busybox netstat --help
+busybox nl --help
+busybox nologin --help
+busybox nproc --help
+busybox nsenter --help
+busybox nslookup --help
+busybox nuke --help
+busybox od --help
+busybox openvt --help
+busybox partprobe --help
+busybox passwd --help
+busybox paste --help
+busybox patch --help
+busybox pidof --help
+busybox ping --help
+busybox ping6 --help
+busybox pivot_root --help
+busybox poweroff --help
+busybox printf --help
+busybox ps --help
+busybox pwd --help
+busybox rdate --help
+busybox readlink --help
+busybox realpath --help
+busybox reboot --help
+busybox renice --help
+busybox reset --help
+busybox resume --help
+busybox rev --help
+busybox rm --help
+busybox rmdir --help
+busybox rmmod --help
+busybox route --help
+busybox rpm --help
+busybox rpm2cpio --help
+busybox run-init --help
+busybox run-parts --help
+busybox sed --help
+busybox seq --help
+busybox setkeycodes --help
+busybox setpriv --help
+busybox setsid --help
+busybox sh --help
+busybox sha1sum --help
+busybox sha256sum --help
+busybox sha512sum --help
+busybox shred --help
+busybox shuf --help
+busybox sleep --help
+busybox sort --help
+busybox ssl_client --help
+busybox start-stop-daemon --help
+busybox stat --help
+busybox static-sh --help
+busybox strings --help
+busybox stty --help
+busybox su --help
+busybox sulogin --help
+busybox svc --help
+busybox svok --help
+busybox swapoff --help
+busybox swapon --help
+busybox switch_root --help
+busybox sync --help
+busybox sysctl --help
+busybox syslogd --help
+busybox tac --help
+busybox tail --help
+busybox tar --help
+busybox taskset --help
+busybox tc --help
+busybox tee --help
+busybox telnet --help
+busybox telnetd --help
+busybox test --help
+busybox tftp --help
+busybox time --help
+busybox timeout --help
+busybox top --help
+busybox touch --help
+busybox tr --help
+busybox traceroute --help
+busybox traceroute6 --help
+busybox true --help
+busybox truncate --help
+busybox tty --help
+busybox tunctl --help
+busybox ubirename --help
+busybox udhcpc --help
+busybox udhcpd --help
+busybox uevent --help
+busybox umount --help
+busybox uname --help
+busybox uncompress --help
+busybox unexpand --help
+busybox uniq --help
+busybox unix2dos --help
+busybox unlink --help
+busybox unlzma --help
+busybox unshare --help
+busybox unxz --help
+busybox unzip --help
+busybox uptime --help
+busybox usleep --help
+busybox uudecode --help
+busybox uuencode --help
+busybox vconfig --help
+busybox vi --help
+busybox w --help
+busybox watch --help
+busybox watchdog --help
+busybox wc --help
+busybox wget --help
+busybox which --help
+busybox who --help
+busybox whoami --help
+busybox xargs --help
+busybox xxd --help
+busybox xz --help
+busybox xzcat --help
+busybox yes --help
+busybox zcat --help
+busybox ar
+busybox arping
+busybox basename
+busybox brctl
+busybox chgrp
+busybox chmod
+busybox chown
+busybox chroot
+busybox chvt
+busybox cmp
+busybox cp
+busybox cpio
+busybox cut
+busybox deallocvt
+busybox devmem
+busybox diff
+busybox dirname
+busybox dos2unix
+busybox dpkg
+busybox dpkg-deb
+busybox egrep
+busybox expr
+busybox fallocate
+busybox fatattr
+busybox fgrep
+busybox fold
+busybox freeramdisk
+busybox fsfreeze
+busybox fstrim
+busybox ftpget
+busybox ftpput
+busybox getopt
+busybox grep
+busybox insmod
+busybox ipcalc
+busybox kill
+busybox killall
+busybox link
+busybox ln
+busybox loadfont
+busybox mkdir
+busybox mkdosfs
+busybox mke2fs
+busybox mkfifo
+busybox mknod
+busybox mkswap
+busybox modinfo
+busybox mv
+busybox nameif
+busybox nc
+busybox nslookup
+busybox paste
+busybox pidof
+busybox ping
+busybox ping6
+busybox readlink
+busybox realpath
+busybox renice
+busybox rm
+busybox rmdir
+busybox rmmod
+busybox rpm
+busybox rpm2cpio
+busybox run-parts
+busybox sed
+busybox seq
+busybox setkeycodes
+busybox setsid
+busybox shred
+busybox sleep
+busybox stat
+busybox strings
+busybox svc
+busybox sysctl
+busybox tar
+busybox taskset
+busybox telnet
+busybox tftp
+busybox time
+busybox timeout
+busybox touch
+busybox tr
+busybox traceroute
+busybox truncate
+busybox unlink
+busybox unzip
+busybox usleep
+busybox uuencode
+busybox vconfig
+busybox watch
+busybox wget
+busybox which
+busybox bzip2
+busybox gzip
+busybox md5sum
+busybox awk
+busybox mount
+busybox umount
+busybox xxd
+busybox od
