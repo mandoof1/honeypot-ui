@@ -34,6 +34,17 @@ def _cef_extension(value) -> str:
     return text
 
 
+def _cef_time(value) -> str:
+    """A time as CEF wants it: milliseconds since 1970."""
+    try:
+        moment = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return str(int(moment.timestamp() * 1000))
+
+
 def _cef_header(value) -> str:
     text = "" if value is None else str(value)
     for char, replacement in _CEF_HEADER_ESCAPES.items():
@@ -213,22 +224,26 @@ class ReportGenerator:
         fields = {
             "src": session_data.get("attacker_ip", ""),
             "spt": session_data.get("attacker_port", 0),
-            "deviceProcessName": session_data.get("protocol", ""),
-            "requestContext": session_data.get("session_uuid", ""),
-            "deviceCustomString1": attacker_profile,
-            "deviceCustomString2": ",".join(technique_ids),
-            "deviceCustomNumber1": analysis.get("anomaly_score", 0),
-            "deviceCustomNumber2": analysis.get("confidence", 0),
-            "deviceCustomString3": ",".join(tools),
-            "deviceCustomString4": ",".join(
-                analysis.get("detected_intents") or []
-            ),
-            "sourceGeoCountryCode": geo.get("country", ""),
-            "sourceGeoCountry": geo.get("country_name", ""),
-            "sourceGeoCity": geo.get("city", ""),
-            "sourceGeoLatitude": geo.get("lat", 0),
-            "sourceGeoLongitude": geo.get("lon", 0),
+            "app": session_data.get("protocol", ""),
+            "externalId": session_data.get("session_uuid", ""),
+            "rt": _cef_time(session_data.get("ended_at") or session_data.get("started_at")),
+            "start": _cef_time(session_data.get("started_at")),
+            "end": _cef_time(session_data.get("ended_at")),
+            "cat": analysis.get("category", ""),
+            "cs1Label": "attackerProfile", "cs1": attacker_profile,
+            "cs2Label": "attackTechniques", "cs2": ",".join(technique_ids),
+            "cs3Label": "detectedTools", "cs3": ",".join(tools),
+            "cs4Label": "detectedIntents", "cs4": ",".join(analysis.get("detected_intents") or []),
+            "cs5Label": "sourceCountry", "cs5": geo.get("country_name") or geo.get("country") or "",
+            "cs6Label": "sourceCity", "cs6": geo.get("city") or "",
+            "cfp1Label": "anomalyScore", "cfp1": analysis.get("anomaly_score"),
+            "cfp2Label": "confidence", "cfp2": analysis.get("confidence"),
+            "slat": geo.get("lat"),
+            "slong": geo.get("lon"),
         }
+        # A key without a value says nothing, and a label without its value less.
+        fields = {key: value for key, value in fields.items()
+                  if (fields[key.removesuffix("Label")] if key.endswith("Label") else value) not in (None, "")}
         extensions = " ".join(
             f"{key}={_cef_extension(value)}" for key, value in fields.items()
         )
@@ -262,22 +277,8 @@ class ReportGenerator:
                 )
             )
 
-        detected_tools = analysis.get("detected_tools", [])
-        for tool in detected_tools:
-            if isinstance(tool, dict):
-                tool_name = tool.get("name", tool)
-            else:
-                tool_name = tool
-            indicator_patterns.append(
-                STIXIndicator(
-                    indicator_types=["malicious-activity"],
-                    pattern=f"[file:name = '{_stix_literal(tool_name)}']",
-                    pattern_type="stix",
-                    name=f"Offensive Tool: {tool_name}",
-                    description=f"Tool detected during session {session_uuid}",
-                )
-            )
-
+        # ``detected_tools`` holds this system's own labels (``enum_linux``),
+        # which are no file names; what they mean is in the techniques below.
         # The session's stored indicator rows: hosts and URLs its droppers
         # reached for, hashes of what it uploaded, what its payloads named.
         # The export loaded them and this function never looked at them, so

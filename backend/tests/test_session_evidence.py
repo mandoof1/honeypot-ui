@@ -108,6 +108,22 @@ class TestTranscript:
         assert "Linux srv01" in body["entries"][0]["output"]
         assert "200 OK" in body["entries"][2]["output"]
 
+    async def test_what_is_missing_from_it_is_said(self, client, auth_headers):
+        """The first 500 commands are kept, and exactly 500 are all of them."""
+        _first, admin = await _ingest(client, auth_headers)
+        whole = {"commands": ["id"] * 500, "transcript": [{"command": "id", "output": "", "exit_code": 0, "timestamp": 1.0}] * 500}
+        for given, wanted in (
+            (whole, []),
+            ({**whole, "commands": ["id"] * 520}, ["20 commands left out of the transcript"]),
+            ({**whole, "truncated": {"entries": 1500, "transcript": 1, "events": 4}},
+             ["1,500 commands left out of the transcript", "1 command or answer shortened to fit the transcript"]),
+        ):
+            sent = {**DROPPER_SESSION, **given, "session_id": f"cut-{len(str(given))}"}
+            stored = await client.post("/api/v1/sessions/ingest-internal?node_id=1", headers=INGEST_HEADERS, json=sent)
+            assert stored.status_code == 200, stored.text
+            body = (await client.get(f"/api/v1/sessions/{stored.json()['session_id']}/transcript", headers=admin)).json()
+            assert (body["left_out"], body["truncated"]) == (wanted, bool(wanted))
+
     async def test_session_advertises_that_a_transcript_exists(
         self, client, auth_headers
     ):

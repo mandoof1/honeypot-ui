@@ -9,6 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Tuple
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import String, cast, select, func, desc, or_
 
@@ -19,9 +20,12 @@ from app.models import (
 from app.schemas import DashboardStats
 # AI modules imported lazily below
 from app.ai import verdict as verdicts
+from app.ai.common_hosts import is_hosting, is_service
 from app.ai.config import get_analysis_settings
 from app.ai.signals import ai_agent_signal, cap_fingerprints, honeytoken_signal
 from app.ai.signals import fit_indicator_value as fit_ioc_value
+from app.ai.verdict import is_loopback
+from app.core.redact import redact
 from app.core.sql import LIKE_ESCAPE, escape_like
 from app.services.geoip import geoip_service
 from app.services import thresholds
@@ -39,6 +43,13 @@ ANALYSIS_BUDGET_MS = 200
 #: A single session's command list is attacker-controlled; cap what we store.
 MAX_COMMANDS = 5000
 MAX_PAYLOAD_CHARS = 1_000_000
+MAX_SUMMARY_CHARS = 10_000
+#: Tool labels that are the names of programs. The others name a way of doing
+#: things (``enum_linux``, ``persistence``), which is no indicator.
+_PROGRAMS = frozenset({
+    "metasploit", "sqlmap", "hashcat", "hydra", "gobuster", "dirbuster", "ffuf", "wfuzz", "nikto", "nuclei", "nmap", "masscan",
+    "zgrab", "wpscan", "acunetix", "nessus", "openvas", "mimikatz", "netcat",
+})
 #: Columns of a session that hold sealed text. Each is bound to its row and
 #: column when the row is stored.
 _SEALED_COLUMNS = (
@@ -68,13 +79,21 @@ def summarise_commands(commands: List[str], protocol: str) -> Optional[str]:
     the credentials that are encrypted and revealed only through an audited
     action. Web summaries keep the request line (method, path, user agent)
     with secret-looking query values masked; bodies stay in the encrypted
-    transcript.
+    transcript. Shell commands keep everything but the passwords in them
+    (``mysql -psecret``, ``echo root:secret | chpasswd``).
     """
     if not commands:
         return None
     if (protocol or "").lower() in _WEB_PROTOCOLS:
         commands = [_SECRET_PARAM.sub(r"\1[redacted]", c.split("\n", 1)[0]) for c in commands]
-    return " ".join(commands[:100])[:10000]
+        return " ".join(commands[:100])[:MAX_SUMMARY_CHARS]
+    kept, total = [], 0
+    for command in commands[:100]:
+        kept.append(redact(command[:MAX_SUMMARY_CHARS]))
+        total += len(kept[-1])
+        if total > MAX_SUMMARY_CHARS:
+            break
+    return " ".join(kept)[:MAX_SUMMARY_CHARS]
 
 
 def _coerce_enum(enum_cls, value, default):
@@ -155,6 +174,13 @@ def _valid_uuid(value) -> Optional[str]:
         return str(_uuid.UUID(str(value)))
     except (ValueError, AttributeError, TypeError):
         return None
+
+
+def _host_of(url: str) -> str:
+    try:
+        return urlsplit(str(url)).hostname or ""
+    except ValueError:
+        return ""
 
 
 def _looks_like_ip(value: str) -> bool:
@@ -326,6 +352,7 @@ class AnalysisPipeline:
             nlp_result.get("detected_intents"),
             nlp_result.get("critical_tools"),
             anomalous=bool(anomaly_result["is_anomalous"]),
+            everyday=rules.everyday,
         )
         # A planted credential being used is serious whatever else the
         # session shows.
@@ -389,7 +416,12 @@ class AnalysisPipeline:
         # circulation against real hosts; storing them readable would make the
         # honeypot's database more dangerous than the attack it recorded.
         transcript = session_data.get("transcript") or []
-        credentials = session_data.get("credentials") or []
+        credentials = [
+            *(session_data.get("credentials") or []),
+            # Stored with the logins and told apart by where they were typed.
+            *({**c, "success": False, "entered_into": str(c.get("program") or "a program")}
+              for c in session_data.get("typed_credentials") or [] if isinstance(c, dict)),
+        ]
         joined = "\n".join(commands)
         stored = {
             "raw_commands_encrypted": encrypt_data(joined) if commands else None,
@@ -741,17 +773,23 @@ class AnalysisPipeline:
         # one whose dropper fetched it chose it. The URL, the host and the
         # payload name are each recorded, because a takedown request needs the
         # host and a detection rule needs the filename.
-        contacted = set()
+        contacted: set = set()
+        harmless: set = set()
         for event in session_data.get("events") or []:
             if not isinstance(event, dict):
                 continue
             kind = event.get("event_type")
             if kind == "file_download":
                 url, host = event.get("url"), event.get("host")
+                if host and (is_loopback(host) or is_service(host)):
+                    # A look at itself, or whether there is a way out.
+                    contacted.add(str(host))
+                    harmless.add(str(url))
+                    continue
                 tags = ["c2_url", "dropper"] + (["piped_to_shell"] if event.get("piped_to_shell") else [])
                 if url:
                     add("url", url, 0.95, tags)
-                if host and host != attacker_ip:
+                if host and host != attacker_ip and not is_hosting(host):
                     contacted.add(str(host))
                     add("ip" if _looks_like_ip(str(host)) else "domain", host, 0.9, ["c2_host", "dropper"])
                 if event.get("filename"):
@@ -759,23 +797,35 @@ class AnalysisPipeline:
             elif kind == "direct_tcpip":
                 # Where an SSH client asked the host to connect on its behalf.
                 host = event.get("dest_host")
-                if host and host != attacker_ip:
+                if host and host != attacker_ip and not is_loopback(host) and not is_service(host):
                     contacted.add(str(host))
                     add("ip" if _looks_like_ip(str(host)) else "domain", host, 0.9, ["forward_target"])
+            elif kind == "outbound_connection_attempt":
+                # Where a shell tried to connect to: the listener waiting
+                # for a reverse shell, or the server a loader reads from.
+                host, via = event.get("host"), str(event.get("via") or "")
+                if host and host != attacker_ip and not is_loopback(host) and not is_service(host) and not is_hosting(host):
+                    contacted.add(str(host))
+                    add("ip" if _looks_like_ip(str(host)) else "domain", host, 0.9,
+                        ["lateral_target"] if via in verdicts.LOGIN_TOOLS
+                        else ["file_host"] if via in verdicts.TRANSFER_TOOLS else ["c2_host", "reverse_shell"])
 
         # An address that merely appears in typed text is not the session's
         # source and was not contacted: its own type, so a blocklist built
         # from "ip" never picks up something an attacker only mentioned.
         for ip in nlp_result.get("extracted_ips", []):
-            if ip != attacker_ip and ip not in contacted:
+            if ip != attacker_ip and ip not in contacted and not is_loopback(ip):
                 add("referenced_ip", ip, 0.7, ["referenced_ip"])
 
         for url in nlp_result.get("extracted_urls", []):
-            add("url", url, 0.8, ["referenced_url"])
+            host = _host_of(url)
+            if url not in harmless and not is_loopback(host) and not is_service(host):
+                add("url", url, 0.8, ["referenced_url"])
 
         for tool in nlp_result.get("detected_tools", []):
             tool_name = tool.get("name", tool) if isinstance(tool, dict) else tool
-            add("tool", tool_name, 0.85, ["offensive_tool"])
+            if tool_name in _PROGRAMS:
+                add("tool", tool_name, 0.85, ["offensive_tool"])
 
         for f in session_data.get("uploads", []) or []:
             if isinstance(f, dict):

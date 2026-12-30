@@ -28,7 +28,7 @@ RECON_SESSION = {
             "tool": "wget",
             "url": "http://c2.example.net/stage1",
             "host": "c2.example.net",
-            "filename": "stage1",
+            "filename": "stage_1",
             "fetched": False,
         }
     ],
@@ -252,7 +252,7 @@ class TestIndicatorRoutes:
         # every value. Escaped, it matches only values that really contain one.
         underscore = await client.get("/api/v1/iocs/?search=_", headers=admin)
         matched = [row["value"] for row in underscore.json()["indicators"]]
-        assert matched, "expected the fixture's underscored tool name"
+        assert matched, "expected the fixture's underscored file name"
         assert all("_" in value for value in matched), matched
 
     async def test_search_still_matches_real_substrings(self, client, auth_headers):

@@ -244,36 +244,42 @@ class AnomalyDetector:
         return record
 
     def detect(self, session_features: Dict) -> Dict:
+        return self.detect_batch([session_features])[0]
+
+    def detect_batch(self, sessions_features: List[Dict]) -> List[Dict]:
+        """Score sessions together: one pass over the trees for all of them.
+
+        Scoring one costs nearly as much as scoring thousands, so a report
+        or a backfill that called :meth:`detect` in a loop spent milliseconds
+        a session on overhead.
+        """
+        if not sessions_features:
+            return []
         self._ensure_loaded()
-        feature_vector = np.array(_vector(session_features)).reshape(1, -1)
+        matrix = np.array([_vector(features) for features in sessions_features])
 
         # predict() is score_samples() - offset_ thresholded at zero; one
-        # pass over the trees instead of two.
-        score = self.model.score_samples(feature_vector)[0]
-        beyond_boundary = bool(score - self.model.offset_ < 0)
-
-        # score_samples returns the negated average path-length score, in
-        # (-1, 0): closer to -1 is more isolated. Negating it gives a 0..1
-        # anomaly score directly.
-        normalized_score = min(max(float(-score), 0.0), 1.0)
+        # pass over the trees instead of two. score_samples returns the
+        # negated average path-length score, in (-1, 0): closer to -1 is more
+        # isolated. Negating it gives a 0..1 anomaly score directly.
+        scores = self.model.score_samples(matrix)
         # The model's own decision boundary, on the same scale, so a threshold
         # an operator sets can be compared with where "anomalous" begins.
         boundary = min(max(float(-self.model.offset_), 0.0), 1.0)
-
-        return {
-            # Only a detector fitted on real sessions may call one anomalous.
-            "is_anomalous": beyond_boundary and self.calibrated,
-            "anomaly_score": round(normalized_score, 4),
-            "raw_score": round(float(score), 4),
-            "threshold": round(boundary, 4),
-            "model_source": self.model_source,
-            "calibrated": self.calibrated,
-            "fitted_at": self.metadata.get("fitted_at"),
-            "fitted_on": self.metadata.get("n"),
-        }
-
-    def detect_batch(self, sessions_features: List[Dict]) -> List[Dict]:
-        return [self.detect(features) for features in sessions_features]
+        return [
+            {
+                # Only a detector fitted on real sessions may call one anomalous.
+                "is_anomalous": bool(score - self.model.offset_ < 0) and self.calibrated,
+                "anomaly_score": round(min(max(float(-score), 0.0), 1.0), 4),
+                "raw_score": round(float(score), 4),
+                "threshold": round(boundary, 4),
+                "model_source": self.model_source,
+                "calibrated": self.calibrated,
+                "fitted_at": self.metadata.get("fitted_at"),
+                "fitted_on": self.metadata.get("n"),
+            }
+            for score in scores
+        ]
 
 
 anomaly_detector = AnomalyDetector()

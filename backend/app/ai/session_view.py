@@ -67,7 +67,9 @@ def stored_commands(session) -> List[str]:
 
 def rebuild_session_data(session) -> Dict:
     """The ingest payload, as far as a stored row lets it be reconstructed."""
-    credentials = [c for c in decrypt_json(session.credentials_encrypted) if isinstance(c, dict)]
+    stored = [c for c in decrypt_json(session.credentials_encrypted) if isinstance(c, dict)]
+    # A password typed into ssh or passwd is no attempt to log in here.
+    credentials = [c for c in stored if not c.get("entered_into")]
     transcript = [e for e in decrypt_json(session.transcript_encrypted) if isinstance(e, dict)]
 
     packets = []
@@ -87,6 +89,7 @@ def rebuild_session_data(session) -> Dict:
         "commands": stored_commands(session),
         "transcript": transcript,
         "credentials": credentials,
+        "typed_credentials": [c for c in stored if c.get("entered_into")],
         "failed_logins": sum(1 for c in credentials if not c.get("success")),
         "uploads": [{"filename": f} for f in (session.uploaded_files or [])],
         "events": session.network_events or [],

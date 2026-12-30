@@ -82,4 +82,12 @@ class TestRuleCategory:
         assert "diverted to the decoy application (requested bait path /.env)" in reason
 
     def test_retrieval_events_alone_do_not_count_as_diversion(self):
-        assert cat(events=[{"event_type": "file_download", "url": "http://x/a"}]) is AttackCategory.BENIGN
+        category, confidence, reason = pipeline._rule_based_category(
+            {"categories": [], "detected_intents": []},
+            {"events": [{"event_type": "file_download", "url": "http://x/a"}]},
+        )
+        # A download is what the rules call it in the text too: evidence of
+        # its own, and a routine act that is not enough for certainty.
+        assert category is AttackCategory.EXPLOITATION
+        assert "downloaded a file" in reason and "diverted" not in reason
+        assert confidence < 0.7

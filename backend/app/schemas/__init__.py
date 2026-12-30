@@ -314,6 +314,8 @@ class SessionTranscriptResponse(BaseModel):
     available: bool
     entries: List[TranscriptEntry] = []
     truncated: bool = False
+    #: What is missing from it, one phrase for each kind.
+    left_out: List[str] = []
 
 
 class CapturedCredential(BaseModel):
@@ -321,6 +323,10 @@ class CapturedCredential(BaseModel):
     password: str
     success: bool
     timestamp: Optional[float] = None
+    #: The program inside the shell it was typed into, and the host it was
+    #: meant for; neither is set for an attempt to log in here.
+    entered_into: Optional[str] = None
+    target: Optional[str] = None
 
 
 class SessionCredentialsResponse(BaseModel):
@@ -362,11 +368,26 @@ class NetworkEvent(BaseModel):
     dest_port: Optional[int] = None
     orig_host: Optional[str] = None
     orig_port: Optional[int] = None
+    #: outbound_connection_attempt: how the shell tried to connect, over what,
+    #: and whether it got through, which it never does.
+    via: Optional[str] = None
+    protocol: Optional[str] = None
+    connected: Optional[bool] = None
     #: connection_refused: how many connections one record stands for.
     count: Optional[int] = None
     first_seen: Optional[float] = None
     #: payload_execution: the interpreter a fetched file was handed to.
     interpreter: Optional[str] = None
+    #: credential_entered: a password typed into a program inside the shell.
+    #: The password itself is with the credentials, encrypted.
+    program: Optional[str] = None
+    account: Optional[str] = None
+    target: Optional[str] = None
+    #: returning_visitor: who left the machine as it was found, and when
+    #: (``since``). ``kind`` is there when they came in with something planted
+    #: earlier, "key" or "password". unfinished_line: ``detail`` is what stood
+    #: on the command line when the connection went.
+    address: Optional[str] = None
 
 
 class HoneypotSessionResponse(BaseModel):

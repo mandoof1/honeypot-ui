@@ -240,7 +240,7 @@ UNMATCHED_WEB = {
     **BROWSING,
     "attacker_ip": "203.0.113.61",
     "failed_logins": 0,
-    "commands": ["POST /api/render  [ua: Mozilla/5.0]\n{\"template\": \"{{7*7}}\"}"],
+    "commands": ["POST /api/render  [ua: Mozilla/5.0]\n{\"template\": \"<#assign x=1>${x}\"}"],
 }
 
 

@@ -10,6 +10,7 @@ from sqlalchemy import select, func, desc
 
 from app.ai.llm import chimera
 from app.core.clientip import client_ip
+from app.core.cuts import counts, described
 from app.core.database import get_db
 from app.core.dberrors import is_data_error
 from app.core.sanitize import clean_json
@@ -281,7 +282,7 @@ async def attacker_summary(
         except (ValueError, json.JSONDecodeError):
             attempts = []
         for attempt in attempts if isinstance(attempts, list) else []:
-            if isinstance(attempt, dict):
+            if isinstance(attempt, dict) and not attempt.get("entered_into"):
                 credential_attempts += 1
                 if attempt.get("username"):
                     usernames[str(attempt["username"])[:64]] += 1
@@ -482,6 +483,8 @@ async def get_session_transcript(
                 HoneypotSession.session_uuid,
                 HoneypotSession.transcript_encrypted,
                 HoneypotSession.raw_commands_encrypted,
+                HoneypotSession.signals,
+                HoneypotSession.command_count,
             ).where(HoneypotSession.id == session_id)
         )
     ).first()
@@ -545,12 +548,18 @@ async def get_session_transcript(
     if not isinstance(entries, list):
         raise HTTPException(status_code=422, detail="Stored transcript is malformed")
 
+    left_out = described(row.signals, transcript_only=True)
+    missing = (row.command_count or 0) - len(entries)
+    if missing > 0 and "entries" not in counts(row.signals):
+        # Stored before the engine said so itself.
+        left_out.insert(0, described({"truncated": {"entries": missing}})[0])
     return SessionTranscriptResponse(
         session_id=row.id,
         session_uuid=row.session_uuid,
         available=bool(entries),
         entries=[_transcript_entry(e) for e in entries if isinstance(e, dict)],
-        truncated=len(entries) >= 500,
+        truncated=bool(left_out),
+        left_out=left_out,
     )
 
 
@@ -630,6 +639,8 @@ def _credential(entry: dict) -> CapturedCredential:
         password=str(entry.get("password") or ""),
         success=entry.get("success") is True,
         timestamp=entry.get("timestamp") if isinstance(entry.get("timestamp"), (int, float)) else None,
+        entered_into=str(entry["entered_into"])[:32] if entry.get("entered_into") else None,
+        target=str(entry["target"])[:253] if entry.get("target") else None,
     )
 
 

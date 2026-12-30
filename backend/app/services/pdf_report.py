@@ -49,6 +49,7 @@ from reportlab.platypus import (
 from reportlab.platypus.tableofcontents import TableOfContents
 from reportlab.graphics.shapes import Drawing
 
+from app.core.cuts import described
 from app.services import report_graphics as g
 from app.services.report_analytics import (
     LEVELS,
@@ -1350,6 +1351,9 @@ def _case_appendix(b):
         if len(lines) > 40:
             b.p(f"Excerpt shortened: showing 40 of {len(lines)} captured activity lines.", "small")
         for s in group["sessions"]:
+            missing = described(s.get("signals"))
+            if missing:
+                b.p(f"Session {s['uuid']} is not complete: {'; '.join(missing)}.", "small")
             if s.get("evidence_error"):
                 b.p(f"Session {s['uuid']}: {s['evidence_error']}", "small")
         # The stored rows repeat an indicator once per session (with its own
@@ -1381,7 +1385,7 @@ def _case_appendix(b):
                     if len(credential_rows) <= 100:
                         credential_rows.append([
                             f"{s['uuid']} / {s['source']}", c.get("username", ""), c.get("password", ""),
-                            str(c.get("success", c.get("accepted", "Not recorded"))),
+                            f"typed into {c['entered_into']}" if c.get("entered_into") else str(c.get("success", c.get("accepted", "Not recorded"))),
                         ])
                 if s.get("credential_error"):
                     b.p(f"Session {s['uuid']}: {s['credential_error']}", "small")
