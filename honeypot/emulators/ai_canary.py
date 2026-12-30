@@ -55,6 +55,10 @@ def path(kind: str) -> str:
     return f"/{_STEMS[kind]}-{token()}.txt"
 
 
+def paths() -> list[str]:
+    return [path(kind) for kind in _STEMS]
+
+
 def match(request_path: str) -> Optional[str]:
     """Which of the two baits a request path follows, if either."""
     for kind in _STEMS:

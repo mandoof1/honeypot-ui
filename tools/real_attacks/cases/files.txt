@@ -1,0 +1,64 @@
+mkdir /tmp/w; cd /tmp/w; mkdir -p a/b/c; touch a/b/f; find a | sort; find a -type f; find a -maxdepth 1 | sort; find a -mindepth 2 | sort
+mkdir /tmp/w; cd /tmp/w; mkdir a; touch a/x.sh a/y.log; find a -name '*.sh' -o -name '*.log' | sort; find a ! -name '*.sh' | sort; find a -not -name x.sh -type f
+mkdir /tmp/w; cd /tmp/w; mkdir a; touch -d '1 hour ago' a/x; echo hi > a/y; find a -empty; find a -size +0 -type f; find a -size -2c; find a -newer a/x
+mkdir /tmp/w; cd /tmp/w; touch x y; find . -name x -delete; ls; find . -name y -print0 | xargs -0 ls
+mkdir /tmp/w; cd /tmp/w; touch x; chmod 4755 x; find . -perm -4000; find . -perm 4755; find . -perm /111 -type f; find . -perm 644
+mkdir /tmp/w; cd /tmp/w; touch x; find x -printf '%p %f %h %s %m %M %u %g %y %d\n'; find . -name x -printf '%P\t%%\n'
+mkdir /tmp/w; cd /tmp/w; touch a1 a2; find . -name 'a*' -exec echo {} \; | sort; find . -name 'a*' -exec ls {} +; find . -name a1 -exec rm {} \; -print; ls
+find /etc -maxdepth 1 -name passwd -user root -type f; find /etc/passwd -uid 0; find /etc/issue -mtime -1; find /etc/issue -mtime +1
+find /nope; find /etc -maxdepth; find /etc -maxdepth x; find -type q; find . -name
+find /tmp a -name; find /etc \( -name issue -o -name shells \) -type f | sort; find /etc \( -name issue
+find / -maxdepth 1 -name 'e*'; find /etc/issue /etc/shells; find /etc/issue -name nope; echo $?
+mkdir /tmp/w; cd /tmp/w; touch f; chmod 777 f; ls -l f | cut -c1-10; chmod u-x,g-w f; stat -c %a f; chmod a=r f; stat -c '%A %a' f; chmod +x f; stat -c %a f; chmod o= f; stat -c %a f
+mkdir /tmp/w; cd /tmp/w; mkdir d; chmod 700 d; stat -c %A d; chmod 1777 d; stat -c '%a %A' d; chmod -R 755 d; stat -c %a d
+chmod; chmod 755; chmod 999 /tmp; chmod foo /tmp; chmod 755 /nope; chmod +x /nope; echo $?
+mkdir /tmp/w; cd /tmp/w; touch f; chown root:root f; stat -c '%U %G' f; chown :root f; stat -c '%U:%G' f; chown 0:0 f; stat -c %u:%g f; chown nosuch f; chgrp nosuch f
+chown; chown root; chown root /nope; chown nosuch /tmp; chown root:nosuch /tmp; chgrp nosuch /tmp
+mkdir /tmp/w; cd /tmp/w; touch -d '2020-01-02 03:04:05' f; stat -c '%y' f | cut -c1-19; touch -r f g; stat -c %Y g; touch -t 201912312359 h; ls -l --time-style=long-iso h
+touch; touch -d garbage /tmp/x; touch /nope/x; touch -c /tmp/nofile; ls /tmp/nofile; touch -r /nope /tmp/x
+mkdir /tmp/w; cd /tmp/w; ln -s /etc/issue.net l; cat l; readlink l; ls -l l | cut -c1-10; readlink -f l; stat -c '%N %F' l; rm l; ls
+mkdir /tmp/w; cd /tmp/w; ln -sf /dev/null hist; ls -l hist | awk '{print $1,$NF}'; echo x > hist; cat hist; test -L hist; echo $?; test -f hist; echo $?
+mkdir /tmp/w; cd /tmp/w; ln -s nowhere dead; cat dead; ls dead; test -e dead; echo $?; ln -s x dead; ln -sf y dead; readlink dead
+mkdir /tmp/w; cd /tmp/w; echo a > f; ln f g; cat g; ln f g; ln /nope h; ln; ln -s; mkdir d; ln d e; ln -s /tmp/f d; cat d/f
+mkdir /tmp/w; cd /tmp/w; mkdir -p s/t; echo hi > s/t/f; cp -r s d; cat d/t/f; cp s e; cp -a s/. e2 ; ls e2; mv s z; ls; cat z/t/f
+mkdir /tmp/w; cd /tmp/w; echo 1 > a; cp a b; cp a /nope/b; cp /nope a; cp a; cp; cp a a; mv a a; mv /nope x; mv a; cp -v a c; mv -v c d; ls
+mkdir /tmp/w; cd /tmp/w; echo 1 > a; mkdir d; cp a b d; ls d; cp a b nodir; mv a b d/; ls; cp -f d/a .; cp d/a d/b /tmp/; ls; cp -t d a; mv d d/x
+mkdir /tmp/w; cd /tmp/w; mkdir a; mkdir a; mkdir -p a; mkdir b/c; mkdir -pv x/y/z; mkdir; mkdir -m 700 m; stat -c %a m; rmdir a; rmdir x; rmdir nope; rmdir
+mkdir /tmp/w; cd /tmp/w; touch a; mkdir d; rm d; rm -r d; rm nope; rm -f nope; rm; rm -f; rm -v a; ls; rm -rf /tmp/nothing; echo $?
+mkdir /tmp/w; cd /tmp/w; touch 'a b' -- -x; ls; rm -- -x; rm 'a b'; ls | wc -l
+mkdir /tmp/w; cd /tmp/w; mkdir d; echo hi > d/f; tar cf a.tar d; tar tf a.tar; rm -r d; tar xf a.tar; cat d/f; tar xvf a.tar
+mkdir /tmp/w; cd /tmp/w; mkdir d; echo hi > d/f; tar czf a.tgz d; rm -r d; tar xzf a.tgz; cat d/f; tar tzf a.tgz; file a.tgz | cut -d, -f1; mkdir o; tar xzf a.tgz -C o; ls o/d; tar -xf a.tgz -C /nope
+mkdir /tmp/w; cd /tmp/w; mkdir d; echo hi > d/f; tar czvf a.tgz d; tar -zxf a.tgz --strip-components=1; cat f; tar cf - d | tar tf -; tar cf x.tar nope; echo $?
+mkdir /tmp/w; cd /tmp/w; echo junk > j; tar xf j; tar xzf j; tar tf /nope; tar; tar x; tar -xzf nope.tgz; tar cf a.tar; tar xy; echo $?
+mkdir /tmp/w; cd /tmp/w; echo hi > f; gzip f; ls; zcat f.gz; gunzip f.gz; cat f; gzip -c f | gunzip; gzip nope; gunzip nope; gunzip f; echo $?
+mkdir /tmp/w; cd /tmp/w; echo hi > f; gzip -k f; ls; gzip -d f.gz; echo $?; bzip2 f; ls; bunzip2 f.bz2; xz f; ls; xz -d f.xz; cat f
+mkdir /tmp/w; cd /tmp/w; echo hi | gzip -9 | base64 -w0 | head -c 6; echo; echo aGk= | base64 -d; echo; echo aGk | base64 -d; echo; base64 <<< hi; echo '!!' | base64 -d
+mkdir /tmp/w; cd /tmp/w; printf 'abc' > f; md5sum f; sha1sum f; sha256sum f; md5sum f > s; md5sum -c s; echo 'x  f' > t; md5sum -c t; echo $?; sha512sum f | cut -c1-20
+mkdir /tmp/w; cd /tmp/w; printf 'abc' > f; stat -c '%n %s %F %h' f; stat -c %s nope; stat; stat --format=%s f; stat -f / | head -1 | cut -c1-9
+mkdir /tmp/w; cd /tmp/w; dd if=/etc/issue.net of=f bs=1 count=4 2>/dev/null; cat f; echo; dd if=f 2>/dev/null; echo; dd if=/nope; dd if=/dev/zero bs=10 count=2 2>/dev/null | wc -c; dd if=/dev/zero of=z bs=1k count=2 2>&1 | head -2
+mkdir /tmp/w; cd /tmp/w; printf 'a\nb\n' > f; split -l 1 f p; ls; cat pab; truncate -s 1 f; wc -c f; truncate -s 0 f; wc -c < f
+mkdir /tmp/w; cd /tmp/w; echo a > f; cat f - < /etc/issue.net; cat -n f; cat -A <<< $'a\tb'; cat nope f; cat -b f; cat -e f; cat -z
+mkdir /tmp/w; cd /tmp/w; ls; ls nope; ls -a; ls -A; ls -1 /etc/issue /etc/issue.net; ls -d /etc /tmp; ls -R /tmp/w; ls --nosuch; ls -y; echo $?
+mkdir /tmp/w; cd /tmp/w; mkdir -p a/b; touch a/f a/b/g; ls -R a; ls -R; ls a a/b; ls -p a; ls -F a; ls -m a; ls -r a; ls -i a > /dev/null; ls -s a | head -1
+mkdir /tmp/w; cd /tmp/w; echo 12345 > big; echo 1 > small; ls -S; ls -Sr; touch -d 2001-01-01 old; touch -d 2005-01-01 big; ls -t; ls -tr; ls -lh big | awk '{print $5}'; ls -X; ls -lgo big | cut -c1-14
+mkdir /tmp/w; cd /tmp/w; echo hi > f; du -b f; du -sb f; du nope; df /nope; file f; file nope; file /bin/ls | cut -d, -f1,2; file /etc; file -b f; file /dev/null; file
+mkdir /tmp/w; cd /tmp/w; test -d /etc && echo d; test -r /etc/shadow && echo r; test /etc/passwd -nt /nope; echo $?; test -h /bin; echo $?; test -c /dev/null; echo $?; [ -f /etc ]; echo $?
+basename /a/b.sh .sh; basename a/; dirname /a/b/; dirname a; basename -a a/b c/d; basename -s .x a.x; realpath /etc/../tmp; realpath -m /nope/x; realpath nope; realpath
+mktemp -u | cut -c1-9; mktemp -d | cut -c1-9; mktemp /tmp/fooXXXX | cut -c1-8; mktemp foo; mktemp -t barXXX | cut -c1-8; echo $?
+id -u; id -g; id -un; id nobody; id nosuch; id -u nosuch; id -un nobody; id -Gn daemon; whoami; id -x; whoami x
+env -i /usr/bin/env; env -i A=1 /usr/bin/env; env A=1 sh -c 'echo $A'; env -u HOME sh -c 'echo [$HOME]'; printenv HOME; printenv nosuch; echo $?
+yes | head -2; yes no | head -1; seq 3 1; seq 1 2 7; seq 3 -1 1; seq a; seq; seq -f 'x%02g' 2
+date -d @0 -u; date -u -d '2020-01-01' +%s; date -d garbage; date +%Q; date -u -d '2020-02-30'; date -u -d @86400 '+%F %T %j %a %b'
+kill; kill -l | head -1; kill -l 9; kill -l TERM; kill -9 999999; kill abc; pgrep nosuch; echo $?; pkill; killall; killall nosuch
+which; which -a sh; whereis; whereis nosuch; type; whatis ls; man; apropos
+nc; nc -z; ssh -V; scp; ping; host; wget; curl; curl -V | head -1; curl nosuch.invalid
+sysctl; sysctl -n kernel.ostype; sysctl nosuch; mount nosuch; umount nosuch; umount; modprobe; insmod; lsmod x; rmmod nosuch
+crontab /nope; crontab -x; at; passwd nosuch; useradd; userdel nosuch; usermod nosuch; groupadd root; adduser root; chsh -s /bin/x nosuch; visudo -c
+apt-get; apt-get foo; apt; dpkg -l nosuch; dpkg -s nosuch; dpkg; dpkg -i /nope.deb; dpkg -S /bin/ls; snap; pip install x; systemctl foo; service nosuch status
+python3 -c 'print(1)'; python3 -c 'print("a b")'; python3 /nope.py; python3 --version; python3 -c 'x'; perl -e 'print "hi\n"'; perl -e 'print 1+1'; perl /nope.pl; php -v; ruby -v
+vi --version | head -1; nano --version | head -1; less --version | head -1; ed; emacs; gcc --version; make --version; git --version; tmux -V; screen --version; bash --version | head -1; openssl version
+echo "* * * * * x" | crontab -; echo $?; crontab -l; crontab -r; echo $?; crontab -l; echo $?
+echo "61 * * * * x" | crontab -; echo $?; crontab -l
+echo "* * * * *" | crontab -; echo $?; echo "nonsense" | crontab -; printf '* * * * * x' | crontab -; echo $?; crontab -l
+echo "@reboot x" > /tmp/c; crontab /tmp/c; crontab -l; echo "@never x" | crontab -; crontab -u nosuch -l; crontab -u daemon -l; echo $?
+echo "*/5 1-3 * jan mon,tue x" | crontab; crontab -l; (crontab -l; echo "0 0 * * * y") | crontab -; crontab -l | wc -l

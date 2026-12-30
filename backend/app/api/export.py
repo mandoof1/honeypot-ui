@@ -378,7 +378,7 @@ def _report_snapshot(sessions, iocs, include_sensitive=False, nodes=None):
                     analysis["credentials"] = [
                         {
                             k: str(c.get(k, ""))[:1000]
-                            for k in ["username", "password", "success", "accepted"]
+                            for k in ["username", "password", "success", "accepted", "entered_into", "target"]
                             if k in c
                         }
                         for c in credentials[:100]

@@ -31,7 +31,10 @@ from __future__ import annotations
 
 import logging
 import re
+import zlib
 from typing import NamedTuple, Optional
+
+from honeypot.adaptive.sftp_dialect import apply_sftp_dialect
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +53,11 @@ MAJOR_VERSIONS_DIFFER = b"Protocol major versions differ."
 #: padding length and four of padding at least, PACKET_MAX_SIZE at most).
 MIN_PACKET_LENGTH = 5
 MAX_PACKET_LENGTH = 256 * 1024
+#: What one compressed packet may unpack to. No client compresses more than a
+#: packet's worth at a time; a run of zeros made 120 MiB of 122 KiB.
+MAX_UNPACKED_LENGTH = 4 * MAX_PACKET_LENGTH
+#: ``MaxSessions``: shells, commands and subsystems open at once.
+MAX_SESSIONS = 10
 
 #: Message numbers from here up are reserved for local extensions; sshd
 #: disconnects on them, and on zero, rather than answering UNIMPLEMENTED.
@@ -239,6 +247,10 @@ def _drop_impossible_packet_lengths(server_connection) -> bool:
     Reference, for 64 bytes of 0xff in place of the first packet (a length
     of 4294967295): nothing sent, connection closed. asyncssh kept the
     connection open and went on buffering until that many bytes arrived.
+
+    sshd applies the limit to every packet, encrypted ones included, and so
+    does this: the keys are exchanged before anybody has logged in, and the
+    memory of a decoy that buffers without end is everybody's.
     """
     import asyncssh
 
@@ -248,7 +260,7 @@ def _drop_impossible_packet_lengths(server_connection) -> bool:
     def build(original):
         def _recv_pkthdr(self):
             proceed = original(self)
-            if not proceed or not _in_cleartext(self, "_recv_encryption"):
+            if not proceed:
                 return proceed
             length = getattr(self, "_pktlen", None)
             if not isinstance(length, int) or MIN_PACKET_LENGTH <= length <= MAX_PACKET_LENGTH:
@@ -259,6 +271,48 @@ def _drop_impossible_packet_lengths(server_connection) -> bool:
         return _recv_pkthdr
 
     return _wrap(server_connection, "_recv_pkthdr", build)
+
+
+def _limit_sessions(server_connection) -> bool:
+    """Refuse the eleventh session on a connection, as ``MaxSessions 10`` does.
+
+    That is OpenSSH's default, and Ubuntu leaves it alone. The refusal is a
+    failure to open the channel, with these words.
+    """
+    import asyncssh
+    from asyncssh.channel import SSHServerChannel
+
+    def build(original):
+        def _process_session_open(self, packet):
+            channels = getattr(self, "_channels", None) or {}
+            if sum(isinstance(channel, SSHServerChannel) for channel in channels.values()) >= MAX_SESSIONS:
+                raise asyncssh.ChannelOpenError(asyncssh.OPEN_CONNECT_FAILED, "open failed", "")
+            return original(self, packet)
+
+        return _process_session_open
+
+    return _wrap(server_connection, "_process_session_open", build)
+
+
+def _bound_decompression(decompressor) -> bool:
+    """Refuse a compressed packet that unpacks to more than any client sends."""
+
+    def build(original):
+        def decompress(self, data):
+            inflater = getattr(self, "_decomp", None)
+            if inflater is None:
+                return original(self, data)
+            try:
+                unpacked = inflater.decompress(data, MAX_UNPACKED_LENGTH)
+            except zlib.error:
+                return None
+            # None is asyncssh's own answer for data it cannot unpack: the
+            # connection ends.
+            return None if inflater.unconsumed_tail else unpacked
+
+        return decompress
+
+    return _wrap(decompressor, "decompress", build)
 
 
 def _disconnect_on_invalid_message_numbers(server_connection) -> bool:
@@ -304,6 +358,7 @@ def apply_transport_behaviour() -> dict[str, bool]:
     Returns which of the hooks are in place, by name. One that could not be
     applied is logged and skipped; the others, and the decoy, carry on.
     """
+    from asyncssh import compression
     from asyncssh import connection as connection_module
     from asyncssh.connection import SSHServerConnection
 
@@ -311,6 +366,9 @@ def apply_transport_behaviour() -> dict[str, bool]:
         "zero_padding": lambda: _zero_padding_before_encryption(SSHServerConnection),
         "identification": lambda: _answer_identification_like_sshd(SSHServerConnection, connection_module),
         "packet_length": lambda: _drop_impossible_packet_lengths(SSHServerConnection),
+        "decompression": lambda: _bound_decompression(getattr(compression, "_ZLibDecompress", None)),
+        "sessions": lambda: _limit_sessions(SSHServerConnection),
+        "sftp": apply_sftp_dialect,
         "message_number": lambda: _disconnect_on_invalid_message_numbers(SSHServerConnection),
         "disconnect_language": lambda: _disconnect_without_language_tag(SSHServerConnection),
     }

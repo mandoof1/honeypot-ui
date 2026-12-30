@@ -1,0 +1,297 @@
+{
+  "code": "33a9b85 plus this work, uncommitted when measured",
+  "measured": "2026-12-30",
+  "corpus": "LogPrécis supervised corpus (HaaS sessions, expert labels)",
+  "corpus_sha256": "7cc2f93db360be55115d597e19a708ce462e4423d524ba24c72fee744c0a9d7b",
+  "development": {
+    "campaigns": 147,
+    "as_attack_files_it": {
+      "sessions": 214,
+      "per_tactic": {
+        "Discovery": {
+          "support": 100,
+          "precision": 0.935,
+          "recall": 0.87,
+          "f1": 0.902
+        },
+        "Execution": {
+          "support": 108,
+          "precision": 0.871,
+          "recall": 0.935,
+          "f1": 0.902
+        },
+        "Persistence": {
+          "support": 57,
+          "precision": 0.918,
+          "recall": 0.982,
+          "f1": 0.949
+        },
+        "Defense Evasion": {
+          "support": 32,
+          "precision": 0.325,
+          "recall": 0.844,
+          "f1": 0.47
+        },
+        "Impact": {
+          "support": 13,
+          "precision": 0.5,
+          "recall": 0.462,
+          "f1": 0.48
+        },
+        "all tactics pooled": {
+          "support": 310,
+          "precision": 0.759,
+          "recall": 0.894,
+          "f1": 0.821
+        }
+      },
+      "macro_f1": 0.741,
+      "sessions_exactly_right": 0.556,
+      "pooled_f1_95ci": [
+        0.764,
+        0.866
+      ]
+    },
+    "as_the_corpus_files_it": {
+      "sessions": 214,
+      "per_tactic": {
+        "Discovery": {
+          "support": 100,
+          "precision": 0.935,
+          "recall": 0.87,
+          "f1": 0.902
+        },
+        "Execution": {
+          "support": 108,
+          "precision": 0.85,
+          "recall": 0.944,
+          "f1": 0.895
+        },
+        "Persistence": {
+          "support": 57,
+          "precision": 0.918,
+          "recall": 0.982,
+          "f1": 0.949
+        },
+        "Defense Evasion": {
+          "support": 32,
+          "precision": 0.926,
+          "recall": 0.781,
+          "f1": 0.847
+        },
+        "Impact": {
+          "support": 13,
+          "precision": 0.684,
+          "recall": 1.0,
+          "f1": 0.812
+        },
+        "all tactics pooled": {
+          "support": 310,
+          "precision": 0.884,
+          "recall": 0.913,
+          "f1": 0.898
+        }
+      },
+      "macro_f1": 0.881,
+      "sessions_exactly_right": 0.738,
+      "pooled_f1_95ci": [
+        0.851,
+        0.932
+      ]
+    }
+  },
+  "held_out": {
+    "campaigns": 108,
+    "as_attack_files_it": {
+      "sessions": 145,
+      "per_tactic": {
+        "Discovery": {
+          "support": 63,
+          "precision": 0.934,
+          "recall": 0.905,
+          "f1": 0.919
+        },
+        "Execution": {
+          "support": 68,
+          "precision": 0.835,
+          "recall": 0.971,
+          "f1": 0.898
+        },
+        "Persistence": {
+          "support": 28,
+          "precision": 0.781,
+          "recall": 0.893,
+          "f1": 0.833
+        },
+        "Defense Evasion": {
+          "support": 20,
+          "precision": 0.264,
+          "recall": 0.7,
+          "f1": 0.384
+        },
+        "Impact": {
+          "support": 18,
+          "precision": 0.875,
+          "recall": 0.389,
+          "f1": 0.538
+        },
+        "all tactics pooled": {
+          "support": 197,
+          "precision": 0.725,
+          "recall": 0.858,
+          "f1": 0.786
+        }
+      },
+      "macro_f1": 0.714,
+      "sessions_exactly_right": 0.538,
+      "pooled_f1_95ci": [
+        0.726,
+        0.837
+      ]
+    },
+    "as_the_corpus_files_it": {
+      "sessions": 145,
+      "per_tactic": {
+        "Discovery": {
+          "support": 63,
+          "precision": 0.934,
+          "recall": 0.905,
+          "f1": 0.919
+        },
+        "Execution": {
+          "support": 68,
+          "precision": 0.825,
+          "recall": 0.971,
+          "f1": 0.892
+        },
+        "Persistence": {
+          "support": 28,
+          "precision": 0.781,
+          "recall": 0.893,
+          "f1": 0.833
+        },
+        "Defense Evasion": {
+          "support": 20,
+          "precision": 0.857,
+          "recall": 0.6,
+          "f1": 0.706
+        },
+        "Impact": {
+          "support": 18,
+          "precision": 0.941,
+          "recall": 0.889,
+          "f1": 0.914
+        },
+        "all tactics pooled": {
+          "support": 197,
+          "precision": 0.863,
+          "recall": 0.893,
+          "f1": 0.878
+        }
+      },
+      "macro_f1": 0.853,
+      "sessions_exactly_right": 0.703,
+      "pooled_f1_95ci": [
+        0.838,
+        0.914
+      ]
+    }
+  },
+  "all": {
+    "campaigns": 255,
+    "as_attack_files_it": {
+      "sessions": 359,
+      "per_tactic": {
+        "Discovery": {
+          "support": 163,
+          "precision": 0.935,
+          "recall": 0.883,
+          "f1": 0.909
+        },
+        "Execution": {
+          "support": 176,
+          "precision": 0.856,
+          "recall": 0.949,
+          "f1": 0.9
+        },
+        "Persistence": {
+          "support": 85,
+          "precision": 0.871,
+          "recall": 0.953,
+          "f1": 0.91
+        },
+        "Defense Evasion": {
+          "support": 52,
+          "precision": 0.301,
+          "recall": 0.788,
+          "f1": 0.436
+        },
+        "Impact": {
+          "support": 31,
+          "precision": 0.65,
+          "recall": 0.419,
+          "f1": 0.51
+        },
+        "all tactics pooled": {
+          "support": 507,
+          "precision": 0.746,
+          "recall": 0.88,
+          "f1": 0.807
+        }
+      },
+      "macro_f1": 0.733,
+      "sessions_exactly_right": 0.549,
+      "pooled_f1_95ci": [
+        0.769,
+        0.845
+      ]
+    },
+    "as_the_corpus_files_it": {
+      "sessions": 359,
+      "per_tactic": {
+        "Discovery": {
+          "support": 163,
+          "precision": 0.935,
+          "recall": 0.883,
+          "f1": 0.909
+        },
+        "Execution": {
+          "support": 176,
+          "precision": 0.84,
+          "recall": 0.955,
+          "f1": 0.894
+        },
+        "Persistence": {
+          "support": 85,
+          "precision": 0.871,
+          "recall": 0.953,
+          "f1": 0.91
+        },
+        "Defense Evasion": {
+          "support": 52,
+          "precision": 0.902,
+          "recall": 0.712,
+          "f1": 0.796
+        },
+        "Impact": {
+          "support": 31,
+          "precision": 0.806,
+          "recall": 0.935,
+          "f1": 0.866
+        },
+        "all tactics pooled": {
+          "support": 507,
+          "precision": 0.876,
+          "recall": 0.905,
+          "f1": 0.89
+        }
+      },
+      "macro_f1": 0.875,
+      "sessions_exactly_right": 0.724,
+      "pooled_f1_95ci": [
+        0.862,
+        0.918
+      ]
+    }
+  }
+}

@@ -26,11 +26,12 @@ RUN pip install --require-hashes --no-deps -r requirements.lock \
 COPY honeypot ./honeypot
 
 # The code is root-owned and the engine cannot change it; it owns only its
-# data directory, which is a volume in every deployment.
+# data directory, which is a volume in every deployment, and the directory two
+# engines of one host share (HONEYPOT_SHARED_DIR).
 RUN python -m compileall -q honeypot \
-    && mkdir -p /app/data/sessions /app/data/uploads \
+    && mkdir -p /app/data/sessions /app/data/uploads /app/shared/site /app/shared/asked \
     && useradd --system --uid 10001 --no-create-home honeypot \
-    && chown -R honeypot:honeypot /app/data
+    && chown -R honeypot:honeypot /app/data /app/shared
 
 # The emulators bind ports above 1024, so root is never needed.
 USER honeypot

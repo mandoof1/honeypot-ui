@@ -1,0 +1,182 @@
+{
+  "code": "Cowrie 3.1.14 from PyPI, default configuration",
+  "measured": "2026-12-30",
+  "asked": "Cowrie, over SSH, with no network",
+  "corpus": {
+    "attacks": 446,
+    "sessions": 37754,
+    "distinct_commands": 667
+  },
+  "connections_dropped": 4,
+  "compared": 550,
+  "not_compared": {
+    "not on the list": 54,
+    "runs another command": 20,
+    "starts something in the background": 19,
+    "runs a path of its own": 7,
+    "did not finish on the reference": 6,
+    "writes where programs live": 4,
+    "can run a program from inside another": 3,
+    "not a single short line": 2,
+    "names a device or process path": 1,
+    "runs what another command prints": 1
+  },
+  "all": {
+    "commands": 479,
+    "state_the_sandbox_lacks": 71,
+    "verdicts": {
+      "agrees": 73,
+      "noisy": 5,
+      "same": 120,
+      "silent": 16,
+      "status": 109,
+      "stream": 9,
+      "text": 147
+    },
+    "consistent_with_a_server": 0.7098,
+    "consistent_weighted_by_sessions": 0.9926
+  },
+  "development": {
+    "commands": 341,
+    "state_the_sandbox_lacks": 53,
+    "verdicts": {
+      "agrees": 56,
+      "noisy": 5,
+      "same": 85,
+      "silent": 12,
+      "status": 74,
+      "stream": 8,
+      "text": 101
+    },
+    "consistent_with_a_server": 0.7097,
+    "consistent_weighted_by_sessions": 0.993
+  },
+  "held_out": {
+    "commands": 138,
+    "state_the_sandbox_lacks": 18,
+    "verdicts": {
+      "agrees": 17,
+      "same": 35,
+      "silent": 4,
+      "status": 35,
+      "stream": 1,
+      "text": 46
+    },
+    "consistent_with_a_server": 0.7101,
+    "consistent_weighted_by_sessions": 0.992
+  },
+  "by_kind": {
+    "fetch": {
+      "all": {
+        "commands": 24,
+        "state_the_sandbox_lacks": 2,
+        "verdicts": {
+          "agrees": 3,
+          "noisy": 2,
+          "same": 2,
+          "silent": 4,
+          "status": 7,
+          "stream": 4,
+          "text": 2
+        },
+        "consistent_with_a_server": 0.2917,
+        "consistent_weighted_by_sessions": 0.6338
+      },
+      "held_out": {
+        "commands": 6,
+        "state_the_sandbox_lacks": 0,
+        "verdicts": {
+          "agrees": 1,
+          "same": 2,
+          "silent": 1,
+          "status": 2
+        },
+        "consistent_with_a_server": 0.5,
+        "consistent_weighted_by_sessions": 0.9933
+      }
+    },
+    "run": {
+      "all": {
+        "commands": 372,
+        "state_the_sandbox_lacks": 69,
+        "verdicts": {
+          "agrees": 70,
+          "noisy": 3,
+          "same": 114,
+          "silent": 12,
+          "status": 24,
+          "stream": 5,
+          "text": 144
+        },
+        "consistent_with_a_server": 0.8817,
+        "consistent_weighted_by_sessions": 0.9942
+      },
+      "held_out": {
+        "commands": 108,
+        "state_the_sandbox_lacks": 18,
+        "verdicts": {
+          "agrees": 16,
+          "same": 32,
+          "silent": 3,
+          "status": 10,
+          "stream": 1,
+          "text": 46
+        },
+        "consistent_with_a_server": 0.8704,
+        "consistent_weighted_by_sessions": 0.9923
+      }
+    },
+    "syntax": {
+      "all": {
+        "commands": 83,
+        "state_the_sandbox_lacks": 0,
+        "verdicts": {
+          "same": 4,
+          "status": 78,
+          "text": 1
+        },
+        "consistent_with_a_server": 0.0602,
+        "consistent_weighted_by_sessions": 0.1106
+      },
+      "held_out": {
+        "commands": 24,
+        "state_the_sandbox_lacks": 0,
+        "verdicts": {
+          "same": 1,
+          "status": 23
+        },
+        "consistent_with_a_server": 0.0417,
+        "consistent_weighted_by_sessions": 0.0606
+      }
+    }
+  },
+  "seen_by_a_honeypot": {
+    "commands": 290,
+    "state_the_sandbox_lacks": 34,
+    "verdicts": {
+      "agrees": 29,
+      "noisy": 5,
+      "same": 74,
+      "silent": 4,
+      "status": 74,
+      "stream": 8,
+      "text": 96
+    },
+    "consistent_with_a_server": 0.6862,
+    "consistent_weighted_by_sessions": 0.9927
+  },
+  "only_in_ctu": {
+    "commands": 189,
+    "state_the_sandbox_lacks": 37,
+    "verdicts": {
+      "agrees": 44,
+      "same": 46,
+      "silent": 12,
+      "status": 35,
+      "stream": 1,
+      "text": 51
+    },
+    "consistent_with_a_server": 0.746,
+    "consistent_weighted_by_sessions": 0.765
+  }
+}

@@ -1,6 +1,6 @@
 import { Bot, Fingerprint, KeyRound } from 'lucide-react'
 import {
-  aiAgentReading, fingerprintRows, honeytokenIds, notableEvents, scoreText,
+  aiAgentReading, cutNotes, fingerprintRows, honeytokenIds, notableEvents, scoreText,
 } from '../lib/verdict'
 import { clean, cleanLine } from '../lib/text'
 import CopyButton from './CopyButton'
@@ -69,12 +69,21 @@ export function SignalsBlock({ session }) {
   const agent = aiAgentReading(session)
   const tokens = honeytokenIds(session)
   const events = notableEvents(session)
-  if (!agent && tokens.length === 0 && events.length === 0) return null
+  const cut = cutNotes(session)
+  if (!agent && tokens.length === 0 && events.length === 0 && cut.length === 0) return null
 
   return (
     <section className="border-t border-line px-4 py-3.5" data-testid="signals-block">
       <Heading icon={Bot} title="Signals" note="engine tripwires" />
       <div className="mt-2.5 space-y-2.5">
+        {cut.length > 0 && (
+          <div data-testid="cut-note">
+            <p className="text-[13px] font-medium text-paper">The record of this session is not complete</p>
+            <p className="mt-0.5 text-[12px] leading-relaxed text-paper-2">
+              It went over the engine's limits for one connection: {cut.map((what) => clean(what)).join('; ')}.
+            </p>
+          </div>
+        )}
         {agent?.level === 'likely' && (
           <div>
             <p className="text-[13px] font-medium text-paper">Likely an automated AI agent</p>

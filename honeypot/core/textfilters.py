@@ -31,7 +31,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 try:  # pragma: no cover - exercised by whichever branch the install gives
     import regex as _regex
@@ -43,14 +43,14 @@ logger = logging.getLogger(__name__)
 #: Seconds of pattern matching one command line may use in total.
 REGEX_BUDGET_SECONDS = 0.25
 #: Lines of input a filter looks at, and characters of each it matches on.
-MAX_LINES = 5000
+MAX_LINES = 500_000
 MAX_LINE_CHARS = 4096
 MAX_PATTERN_CHARS = 512
 #: Longest sed or awk program that is parsed at all. The parsers are simple
 #: and not linear; real one-liners are a few dozen characters.
 MAX_SCRIPT_CHARS = 1024
 #: Most text one filter may produce.
-MAX_OUTPUT_CHARS = 256 * 1024
+MAX_OUTPUT_CHARS = 4 * 1024 * 1024
 #: Largest ``{n}`` a pattern may ask for before it is treated as literal.
 MAX_REPEAT_COUNT = 255
 
@@ -72,6 +72,13 @@ class RegexBudget:
     def exhaust(self) -> None:
         self.remaining = 0.0
         self.exhausted = True
+
+
+def ere_to_regex(pattern: str) -> str:
+    """The GNU escapes of an extended expression, in Python's spelling."""
+    pattern = re.sub(r"\\(.)", lambda m: r"\b" if m.group(1) in "<>" else m.group(), pattern, flags=re.S)
+    # A repeat with nothing before it repeats nothing: `*a` matches `a`.
+    return re.sub(r"^\*+|(?<=[^\\][(|])\*+", "", pattern)
 
 
 def bre_to_ere(pattern: str) -> str:
@@ -133,10 +140,11 @@ class SafePattern:
         fixed: bool = False,
         ignore_case: bool = False,
         whole_word: bool = False,
+        rewrite: Optional[Callable[[str], str]] = None,
     ) -> None:
         self.budget = budget
         self.ignore_case = ignore_case
-        self.source = pattern if (extended or fixed) else bre_to_ere(pattern)
+        self.source = pattern if fixed else ere_to_regex(pattern) if extended else bre_to_ere(pattern)
         self._rx = None
         self._alternatives = self._literal_alternatives(self.source, fixed)
         usable = (
@@ -146,14 +154,39 @@ class SafePattern:
             and not _too_greedy(self.source)
         )
         if usable:
-            source = rf"\b(?:{self.source})\b" if whole_word else self.source
+            source = rewrite(self.source) if rewrite is not None else self.source
+            source = rf"\b(?:{source})\b" if whole_word else source
             flags = _regex.IGNORECASE if ignore_case else 0
+            if rewrite is not None:
+                # sed's pattern space can hold several lines, and `.` any of it.
+                flags |= _regex.DOTALL
             try:
                 self._rx = _regex.compile(source, flags)
             except Exception:
                 # Not a pattern this engine accepts: grep would have printed
                 # an error; matching it as text is the quieter answer.
                 self._rx = None
+
+    @property
+    def groups(self) -> int:
+        """How many bracketed parts a replacement may refer to."""
+        return self._rx.groups if self._rx is not None else 9
+
+    def matches(self, text: str) -> list[tuple[tuple[int, int], tuple]]:
+        """Every match in ``text``: its span and its bracketed parts."""
+        if self._rx is not None and not self.budget.exhausted:
+            started = time.perf_counter()
+            try:
+                found = [
+                    (match.span(), match.groups())
+                    for match in self._rx.finditer(text, timeout=max(0.001, self.budget.remaining))
+                ]
+            except TimeoutError:
+                self.budget.exhaust()
+            else:
+                self.budget.spend(time.perf_counter() - started)
+                return found
+        return [(span, ()) for span in self.spans(text)]
 
     @staticmethod
     def _literal_alternatives(source: str, fixed: bool) -> list[tuple[str, bool, bool]]:
@@ -204,6 +237,39 @@ class SafePattern:
                 return match.span() if match else None
         return self._literal_span(line)
 
+    def first_group(self, text: str) -> Optional[str]:
+        """What the first bracketed part of the pattern matched."""
+        if self._rx is None or self.budget.exhausted or not self._rx.groups:
+            return None
+        started = time.perf_counter()
+        try:
+            match = self._rx.search(text[:MAX_LINE_CHARS], timeout=max(0.001, self.budget.remaining))
+        except TimeoutError:
+            self.budget.exhaust()
+            return None
+        self.budget.spend(time.perf_counter() - started)
+        return match.group(1) if match else None
+
+    def spans(self, text: str) -> list[tuple[int, int]]:
+        """Span of every match in ``text``, however long, left to right."""
+        if self._rx is not None and not self.budget.exhausted:
+            started = time.perf_counter()
+            try:
+                found = [
+                    match.span()
+                    for match in self._rx.finditer(text, timeout=max(0.001, self.budget.remaining))
+                ]
+            except TimeoutError:
+                self.budget.exhaust()
+            else:
+                self.budget.spend(time.perf_counter() - started)
+                return found
+        found, position = [], 0
+        while (span := self._literal_span(text[position:])) is not None and span[1] > span[0]:
+            found.append((position + span[0], position + span[1]))
+            position += span[1]
+        return found
+
     def substitute(self, replacement: str, line: str, everywhere: bool) -> tuple[str, bool]:
         """``s/pattern/replacement/`` on one line: (result, whether it matched).
 
@@ -243,7 +309,7 @@ def _sed_replacement(replacement: str) -> str:
         ch = replacement[i]
         if ch == "\\" and i + 1 < len(replacement):
             nxt = replacement[i + 1]
-            if nxt.isdigit():
+            if nxt.isdecimal():
                 out.append(f"\\g<{nxt}>")
             elif nxt == "n":
                 out.append("\n")
@@ -283,343 +349,6 @@ def join_lines(lines: list[str]) -> str:
             break
         out.append(line)
     return "\n".join(out) + ("\n" if out else "")
-
-
-# --------------------------------------------------------------------------
-# sed
-# --------------------------------------------------------------------------
-
-_SED_ADDRESS = re.compile(r"^\s*(\d+|\$|/(?:[^/\\]|\\.)*/)?(?:\s*,\s*(\d+|\$|/(?:[^/\\]|\\.)*/))?\s*")
-
-
-def _sed_split(script: str) -> list[str]:
-    """Split a sed script on ``;`` and newlines outside an ``s`` command."""
-    commands: list[str] = []
-    current: list[str] = []
-    i = 0
-    while i < len(script):
-        ch = script[i]
-        stripped = "".join(current).lstrip()
-        address = _SED_ADDRESS.match(stripped)
-        rest = stripped[address.end():] if address else stripped
-        if ch == "s" and rest == "" and i + 1 < len(script):
-            # Copy the whole s<d>…<d>…<d>flags unit, delimiter and all.
-            delimiter = script[i + 1]
-            j = i + 2
-            seen = 0
-            while j < len(script) and seen < 2:
-                if script[j] == "\\":
-                    j += 2
-                    continue
-                if script[j] == delimiter:
-                    seen += 1
-                j += 1
-            while j < len(script) and script[j] not in ";\n}":
-                j += 1
-            current.append(script[i:j])
-            i = j
-            continue
-        if ch in ";\n":
-            commands.append("".join(current))
-            current = []
-        else:
-            current.append(ch)
-        i += 1
-    commands.append("".join(current))
-    return [c.strip() for c in commands if c.strip()]
-
-
-class SedProgram:
-    """The subset of sed that shows up in loader scripts.
-
-    ``s///`` with the ``g``, ``i`` and ``p`` flags, and ``d``, ``p``, ``q``,
-    each optionally behind a line number, ``$``, a ``/regex/`` or a range of
-    those. A script using anything else is not run: the input passes through
-    unchanged, which is what an unrecognised but harmless edit looks like.
-    """
-
-    def __init__(self, scripts: list[str], budget: RegexBudget, extended: bool, quiet: bool) -> None:
-        self.budget = budget
-        self.extended = extended
-        self.quiet = quiet
-        self.supported = True
-        self.commands: list[tuple] = []
-        for script in scripts:
-            if len(script) > MAX_SCRIPT_CHARS:
-                self.supported = False
-                return
-            for command in _sed_split(script)[:32]:
-                parsed = self._parse(command)
-                if parsed is None:
-                    self.supported = False
-                    return
-                self.commands.append(parsed)
-
-    def _pattern(self, source: str, ignore_case: bool = False) -> SafePattern:
-        return SafePattern(source, self.budget, extended=self.extended, ignore_case=ignore_case)
-
-    def _address(self, token: Optional[str]):
-        if token is None:
-            return None
-        if token == "$":
-            return "$"
-        if token.isdigit():
-            return int(token[:9])
-        return self._pattern(token[1:-1].replace("\\/", "/"))
-
-    def _parse(self, command: str) -> Optional[tuple]:
-        match = _SED_ADDRESS.match(command)
-        first = self._address(match.group(1))
-        second = self._address(match.group(2))
-        body = command[match.end():].strip()
-        if not body:
-            return None
-        verb = body[0]
-        if verb == "s" and len(body) > 3:
-            delimiter = body[1]
-            parts: list[str] = []
-            current: list[str] = []
-            i = 2
-            while i < len(body) and len(parts) < 2:
-                ch = body[i]
-                if ch == "\\" and i + 1 < len(body):
-                    # An escaped delimiter is the delimiter itself.
-                    current.append(body[i + 1] if body[i + 1] == delimiter else body[i:i + 2])
-                    i += 2
-                    continue
-                if ch == delimiter:
-                    parts.append("".join(current))
-                    current = []
-                else:
-                    current.append(ch)
-                i += 1
-            if len(parts) < 2:
-                return None
-            flags = body[i:].strip()
-            pattern = self._pattern(parts[0], ignore_case="i" in flags.lower().replace("g", "").replace("p", ""))
-            return ("s", first, second, pattern, parts[1], "g" in flags, "p" in flags)
-        if verb in "dpq" and body[1:].strip() == "":
-            return (verb, first, second)
-        return None
-
-    @staticmethod
-    def _selected(first, second, number: int, last: bool, line: str, state: dict, key: int) -> bool:
-        def hit(address) -> bool:
-            if address == "$":
-                return last
-            if isinstance(address, int):
-                return number == address
-            return address.search(line) is not None
-
-        if first is None:
-            return True
-        if second is None:
-            return hit(first)
-        # A range: on from the first address until the second matches.
-        if state.get(key):
-            if (isinstance(second, int) and number >= second) or (not isinstance(second, int) and hit(second)):
-                state[key] = False
-            return True
-        if hit(first):
-            state[key] = not (isinstance(second, int) and second <= number)
-            return True
-        return False
-
-    def run(self, lines: list[str]) -> list[str]:
-        if not self.supported:
-            return lines
-        out: list[str] = []
-        size = 0
-        ranges: dict[int, bool] = {}
-        for index, line in enumerate(lines):
-            number = index + 1
-            last = number == len(lines)
-            deleted = False
-            quit_after = False
-            extra: list[str] = []
-            for key, command in enumerate(self.commands):
-                verb, first, second = command[0], command[1], command[2]
-                if not self._selected(first, second, number, last, line, ranges, key):
-                    continue
-                if verb == "s":
-                    line, matched = command[3].substitute(command[4], line, command[5])
-                    if matched and command[6]:
-                        extra.append(line)
-                elif verb == "d":
-                    deleted = True
-                    break
-                elif verb == "p":
-                    extra.append(line)
-                elif verb == "q":
-                    quit_after = True
-            produced = extra + ([] if (deleted or self.quiet) else [line])
-            for item in produced:
-                size += len(item) + 1
-                if size > MAX_OUTPUT_CHARS:
-                    return out
-                out.append(item)
-            if quit_after:
-                break
-        return out
-
-
-# --------------------------------------------------------------------------
-# awk
-# --------------------------------------------------------------------------
-
-_AWK_RULE = re.compile(r"\s*([^{]*?)\s*\{([^}]*)\}")
-_AWK_TOKEN = re.compile(
-    r'\s*(?:"((?:[^"\\]|\\.)*)"|\$\(\s*NF\s*-\s*(\d+)\s*\)|\$NF|\$(\d+)|(NR|NF)|(-?\d+)|(,))'
-)
-
-
-class AwkProgram:
-    """``awk '{print $N}'`` and its near relatives.
-
-    Rules of the form ``[pattern] { print … }`` where the pattern is empty,
-    ``/regex/``, ``NR==n`` (or another comparison), ``BEGIN`` or ``END``, and
-    print takes fields, ``NF``/``NR``, string literals and numbers, joined by
-    commas or written side by side. That is how fields are picked out of
-    ``ps``, ``df`` and ``/proc`` in practice. A program beyond it prints
-    nothing rather than something invented.
-    """
-
-    def __init__(self, program: str, separator: Optional[str], budget: RegexBudget) -> None:
-        self.separator = separator
-        self.budget = budget
-        self.rules: list[tuple] = []
-        self.supported = True
-        consumed = 0
-        if len(program) > MAX_SCRIPT_CHARS:
-            self.supported = False
-            return
-        for match in _AWK_RULE.finditer(program):
-            if program[consumed:match.start()].strip():
-                self.supported = False
-                return
-            consumed = match.end()
-            condition = self._condition(match.group(1).strip())
-            action = self._action(match.group(2).strip())
-            if condition is None or action is None:
-                self.supported = False
-                return
-            self.rules.append((condition, action))
-        if program[consumed:].strip() or not self.rules:
-            self.supported = False
-
-    def _condition(self, text: str):
-        if text == "":
-            return ("all",)
-        if text in ("BEGIN", "END"):
-            return (text,)
-        if text.startswith("/") and text.endswith("/") and len(text) >= 2:
-            return ("match", SafePattern(text[1:-1], self.budget, extended=True))
-        comparison = re.fullmatch(r"NR\s*(==|!=|<=|>=|<|>)\s*(\d+)", text)
-        if comparison:
-            return ("nr", comparison.group(1), int(comparison.group(2)[:9]))
-        return None
-
-    @staticmethod
-    def _action(text: str):
-        if text in ("print", "print $0"):
-            return [[("line",)]]
-        if not text.startswith("print") or (len(text) > 5 and text[5] not in " \t$\"("):
-            return None
-        body = text[5:].rstrip(";").strip()
-        groups: list[list[tuple]] = [[]]
-        position = 0
-        while position < len(body):
-            match = _AWK_TOKEN.match(body, position)
-            if not match:
-                return None
-            position = match.end()
-            literal, from_end, field, variable, number, comma = match.groups()
-            if comma:
-                groups.append([])
-            elif literal is not None:
-                groups[-1].append(("text", literal.replace('\\"', '"').replace("\\t", "\t").replace("\\n", "\n")))
-            elif from_end is not None:
-                groups[-1].append(("field_from_end", int(from_end[:4])))
-            elif field is not None:
-                groups[-1].append(("field", int(field[:6])))
-            elif variable is not None:
-                groups[-1].append((variable,))
-            elif number is not None:
-                groups[-1].append(("text", number))
-            else:
-                groups[-1].append(("field_from_end", 0))
-        return groups
-
-    def _fields(self, line: str) -> list[str]:
-        if self.separator is None or self.separator == " ":
-            return line.split()
-        if self.separator == "\\t":
-            return line.split("\t")
-        return line.split(self.separator)
-
-    def _render(self, action, line: str, fields: list[str], number: int) -> str:
-        parts = []
-        for group in action:
-            piece = ""
-            for item in group:
-                kind = item[0]
-                if kind == "line":
-                    piece += line
-                elif kind == "text":
-                    piece += item[1]
-                elif kind == "field":
-                    index = item[1]
-                    piece += line if index == 0 else (fields[index - 1] if index <= len(fields) else "")
-                elif kind == "field_from_end":
-                    index = len(fields) - item[1]
-                    piece += fields[index - 1] if 1 <= index <= len(fields) else ""
-                elif kind == "NR":
-                    piece += str(number)
-                elif kind == "NF":
-                    piece += str(len(fields))
-            parts.append(piece)
-        return " ".join(parts)
-
-    def run(self, lines: list[str]) -> Optional[list[str]]:
-        """Output lines, or None when the program is not one this runs."""
-        if not self.supported:
-            return None
-        out: list[str] = []
-        size = 0
-
-        def emit(text: str) -> bool:
-            nonlocal size
-            size += len(text) + 1
-            if size > MAX_OUTPUT_CHARS:
-                return False
-            out.append(text)
-            return True
-
-        for condition, action in self.rules:
-            if condition[0] == "BEGIN":
-                emit(self._render(action, "", [], 0))
-        for index, line in enumerate(lines):
-            number = index + 1
-            fields = self._fields(line)
-            for condition, action in self.rules:
-                kind = condition[0]
-                if kind in ("BEGIN", "END"):
-                    continue
-                if kind == "match" and condition[1].search(line) is None:
-                    continue
-                if kind == "nr" and not {
-                    "==": number == condition[2], "!=": number != condition[2],
-                    "<": number < condition[2], ">": number > condition[2],
-                    "<=": number <= condition[2], ">=": number >= condition[2],
-                }[condition[1]]:
-                    continue
-                if not emit(self._render(action, line, fields, number)):
-                    return out
-        for condition, action in self.rules:
-            if condition[0] == "END":
-                last = lines[-1] if lines else ""
-                emit(self._render(action, last, self._fields(last), len(lines)))
-        return out
 
 
 # --------------------------------------------------------------------------
@@ -677,7 +406,7 @@ def tr(args: list[str], text: str) -> str:
     raise and close the shell on ``tr '\\n' ' '``… any time the two happened
     to differ in length.
     """
-    flags = "".join(a[1:] for a in args if a.startswith("-") and len(a) > 1 and not a[1:].isdigit())
+    flags = "".join(a[1:] for a in args if a.startswith("-") and len(a) > 1 and not a[1:].isdecimal())
     sets = [a for a in args if not (a.startswith("-") and len(a) > 1)]
     if not sets:
         return text

@@ -15,11 +15,18 @@ No database and no model objects, so it can be run on a file of sessions.
 
 from __future__ import annotations
 
+import ipaddress
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
+from app.ai.common_hosts import is_service
 from app.ai.config import get_analysis_settings
-from app.ai.rules import BENIGN, EXFIL, EXPLOIT, RECON, STAGE_RANK
+from app.ai.rules import BENIGN, EXFIL, EXPLOIT, RECON, STAGE_RANK, drop_path
+
+#: What an ``outbound_connection_attempt`` was made with, when it was a client
+#: for logging in elsewhere or for moving files, and not a bare socket.
+LOGIN_TOOLS = frozenset({"ssh", "telnet"})
+TRANSFER_TOOLS = frozenset({"ftp", "rsync"})
 
 #: Tool categories and intents as stages, for analysis results that carry
 #: labels but no evidence list (older stored results, hand-built inputs).
@@ -28,7 +35,7 @@ _RECON_SIGNALS = {
 }
 _EXPLOIT_SIGNALS = {
     "sql_injection", "xss", "command_injection", "log4shell", "lfi_rfi",
-    "webshell", "ssrf", "exploitation_framework", "reverse_shell", "c2_framework",
+    "webshell", "code_injection", "exploit_endpoint", "ssrf", "exploitation_framework", "reverse_shell", "c2_framework",
     "credential_theft", "password_cracker", "privilege_modification",
     "persistence", "lateral_movement", "web_proxy", "cryptomining", "iot_botnet",
 }
@@ -49,14 +56,37 @@ _HIGH_IMPACT_INTENTS = ("credential_harvesting", "lateral_movement", "data_exfil
 
 #: Confidence of a rule verdict. Deliberately not 1.0: strong heuristics over
 #: recorded text, not proof. Higher when independent findings agree.
+#: Below one half when everything it rests on is what administrators do too.
+CONFIDENCE_EVERYDAY = 0.45
 CONFIDENCE_SINGLE = 0.75
 CONFIDENCE_CORROBORATED = 0.9
 
 SEVERITY_LEVELS = ("low", "medium", "high", "critical")
+#: Looking around that only a bot does: asking BusyBox for an applet that does
+#: not exist.
+_TELLING_RECON = frozenset({"iot_bot_probe"})
+#: The highest score of a session that did nothing but everyday things.
+EVERYDAY_CEILING = 4.9
 
 
-def _item(key: str, stage: str, origin: str, label: str) -> Dict:
-    return {"key": key, "stage": stage, "origin": origin, "label": label, "line": -1}
+def _item(key: str, stage: str, origin: str, label: str, everyday: bool = False) -> Dict:
+    return {"key": key, "stage": stage, "origin": origin, "label": label, "line": -1, "everyday": everyday}
+
+
+def _text(event: Dict, field_name: str) -> str:
+    """A text field of an engine event, or "" when it is anything else."""
+    value = event.get(field_name)
+    return value if isinstance(value, str) else ""
+
+
+def is_loopback(host: object) -> bool:
+    """Whether a connection there never leaves the decoy: a port check."""
+    name = str(host or "").strip("[]").lower()
+    try:
+        address = ipaddress.ip_address(name)
+        return address.is_loopback or address.is_unspecified
+    except ValueError:
+        return name in ("", "localhost", "ip6-localhost", "localhost.localdomain")
 
 
 def session_evidence(session_data: Dict) -> List[Dict]:
@@ -71,7 +101,8 @@ def session_evidence(session_data: Dict) -> List[Dict]:
 
     upload_count = len(session_data.get("uploads") or [])
     if upload_count:
-        evidence.append(_item("upload", EXPLOIT, "uploads", f"{upload_count} file upload(s)"))
+        # Writing a file is not an attack; what is in it is judged apart.
+        evidence.append(_item("upload", EXPLOIT, "uploads", f"{upload_count} file upload(s)", everyday=True))
 
     probe_count = sum(
         1
@@ -100,6 +131,56 @@ def session_evidence(session_data: Dict) -> List[Dict]:
         evidence.append(_item(
             "ssh_forward", EXPLOIT, "event:direct_tcpip",
             f"{forwards} forwarded connection request(s)",
+        ))
+    # What the engine saw run, after expanding what the text only hints at. A
+    # fetch handed to an interpreter and a fetched file that was started are
+    # the acts the rules look for in the text, so they share their origin.
+    loaded = [e for e in events if e.get("event_type") == "file_download" and e.get("piped_to_shell")]
+    ran = [e for e in events if e.get("event_type") == "payload_execution"]
+    if loaded or any(_text(e, "source_url") for e in ran):
+        evidence.append(_item(
+            "download_execute", EXPLOIT, "rule:download_execute", "ran what it had downloaded",
+        ))
+    elif ran:
+        # One's own script in one's own directory is a day's work.
+        evidence.append(_item(
+            "payload_run", EXPLOIT, "rule:run_dropped_file", "ran a file it had put there",
+            everyday=not any(drop_path(_text(e, "path")) for e in ran),
+        ))
+    if any(e.get("event_type") == "file_download" and e not in loaded
+           and not (_text(e, "host") and (is_loopback(e["host"]) or is_service(e["host"]))) for e in events):
+        # One that went straight into a shell is counted there, and asking
+        # google.com whether there is a way out brings nothing in.
+        evidence.append(_item(
+            "download", EXPLOIT, "rule:download", "downloaded a file", everyday=True,
+        ))
+    outward = [
+        e for e in events
+        if e.get("event_type") == "outbound_connection_attempt" and not is_loopback(_text(e, "host"))
+    ]
+    onward = sorted({_text(e, "via") for e in outward} & LOGIN_TOOLS)
+    if onward:
+        # Using this host to log in to the next one. The text says so too, and
+        # the rule for lateral movement reads it there: one act, one origin.
+        evidence.append(_item(
+            "remote_login", EXPLOIT, "rule:remote_login",
+            f"used the host to reach another one ({', '.join(onward)})", everyday=True,
+        ))
+    if any(_text(e, "via") not in LOGIN_TOOLS | TRANSFER_TOOLS for e in outward):
+        # The shell opened a socket itself. The engine saw where to after
+        # expanding every variable, which the text alone may not show.
+        evidence.append(_item(
+            # The rule's own origin: the text and the event are one act.
+            "reverse_shell", EXPLOIT, "rule:reverse_shell",
+            "opened a connection from the shell to another host",
+        ))
+    back = next((e for e in events if e.get("event_type") == "returning_visitor" and e.get("kind")), None)
+    if back:
+        # Nobody but an intruder set that key or password: the machine is a
+        # decoy, and this is their way back in.
+        evidence.append(_item(
+            "planted_access", EXPLOIT, "event:returning_visitor",
+            f"came back with a {'key' if back.get('kind') == 'key' else 'password'} planted earlier",
         ))
     if any(e.get("event_type") == "honeytoken_used" for e in events):
         evidence.append(_item(
@@ -183,7 +264,7 @@ def _labelled_evidence(nlp_result: Dict) -> List[Dict]:
             key = str(item.get("key") or "")
             out.append({
                 "key": key, "stage": item["stage"], "origin": f"rule:{key}",
-                "label": _label(key), "line": int(item.get("line", -1)),
+                "label": _label(key), "line": int(item.get("line", -1)), "everyday": bool(item.get("everyday")),
             })
         if (nlp_result or {}).get("is_obfuscated"):
             out.append(_item("obfuscation", BENIGN, "rule:obfuscation", "obfuscated commands"))
@@ -223,6 +304,8 @@ class RuleVerdict:
     evidence: List[Dict] = field(default_factory=list)
     #: Distinct findings that support the category.
     supporting: List[str] = field(default_factory=list)
+    #: Nothing in the session is more than an administrator's day holds too.
+    everyday: bool = False
 
 
 def rule_verdict(nlp_result: Dict, session_data: Dict) -> RuleVerdict:
@@ -230,7 +313,9 @@ def rule_verdict(nlp_result: Dict, session_data: Dict) -> RuleVerdict:
 
     The category is the furthest stage any finding reaches. Confidence rises
     only when *different* findings reach it: ``sudo -l`` used to score 0.9
-    because two rules fired on the same command.
+    because two rules fired on the same command. It stays low when all of
+    them are things administrators do every day (``Finding.everyday``): the
+    category says what was done, the confidence how far that is an attack.
     """
     evidence = collect_evidence(nlp_result, session_data)
     top = max((STAGE_RANK[item["stage"]] for item in evidence), default=0)
@@ -238,11 +323,17 @@ def rule_verdict(nlp_result: Dict, session_data: Dict) -> RuleVerdict:
         return RuleVerdict(evidence=evidence)
 
     category = next(stage for stage, rank in STAGE_RANK.items() if rank == top)
-    supporting: List[str] = []
-    for item in evidence:
-        if item["stage"] == category and item["origin"] not in supporting:
-            supporting.append(item["origin"])
-    confidence = CONFIDENCE_CORROBORATED if len(supporting) > 1 else CONFIDENCE_SINGLE
+    telling = {
+        item["origin"] for item in evidence
+        if not item.get("everyday")
+        and (STAGE_RANK[item["stage"]] >= STAGE_RANK[EXPLOIT] or item["key"] in _TELLING_RECON)
+    }
+    supporting = {item["origin"] for item in evidence if item["stage"] == category}
+    everyday = top >= STAGE_RANK[EXPLOIT] and not telling and not _delivered({item["key"] for item in evidence})
+    if everyday:
+        confidence = CONFIDENCE_EVERYDAY
+    else:
+        confidence = CONFIDENCE_CORROBORATED if len(supporting | telling) > 1 else CONFIDENCE_SINGLE
 
     # The most serious findings first; labels only, never the command text
     # (the reason is stored unencrypted beside the encrypted transcript).
@@ -255,8 +346,15 @@ def rule_verdict(nlp_result: Dict, session_data: Dict) -> RuleVerdict:
         confidence=confidence,
         reason="; ".join(labels[:6]),
         evidence=evidence,
-        supporting=[item["key"] for item in evidence if item["stage"] == category],
+        supporting=list(dict.fromkeys(item["key"] for item in evidence if item["stage"] == category)),
+        everyday=everyday,
     )
+
+
+def _delivered(keys: set) -> bool:
+    """A file fetched or sent, made executable and run: each step is routine,
+    and the three together are how a payload arrives."""
+    return {"make_executable", "run_dropped_file"} <= keys and bool(keys & {"download", "file_receive", "upload"})
 
 
 def reconcile(flow_result: Optional[Dict], rules: RuleVerdict) -> Dict:
@@ -304,6 +402,7 @@ def severity_score(
     intents: Optional[List[str]] = None,
     critical_tools: Optional[List[str]] = None,
     anomalous: bool = False,
+    everyday: bool = False,
 ) -> float:
     """The number the severity level is cut from.
 
@@ -314,7 +413,9 @@ def severity_score(
     and the anomaly score was added whether or not the detector had ever
     been fitted on real sessions.
 
-    ``anomalous`` is only ever true from a calibrated detector.
+    ``anomalous`` is only ever true from a calibrated detector. ``everyday``
+    is ``RuleVerdict.everyday``: a reboot, a copied backup or one's own script
+    is worth a look on a decoy, and is not what should wake anybody up.
     """
     score = {BENIGN: 0.0, RECON: 2.0, EXPLOIT: 4.0, EXFIL: 5.0}.get(category, 0.0)
     score += 2.0 * max(0.0, min(1.0, float(confidence or 0.0)))
@@ -332,6 +433,8 @@ def severity_score(
 
     if anomalous:
         score += 1.0
+    if everyday and not critical_tools:
+        score = min(score, EVERYDAY_CEILING)
     return round(score, 2)
 
 

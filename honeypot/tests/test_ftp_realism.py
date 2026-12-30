@@ -13,16 +13,20 @@ Identity seeds are fixed: seed 4 claims vsftpd, seed 3 ProFTPD.
 import asyncio
 import ftplib
 import io
+import io
 import socket
 import time
 
 import pytest
 
+from honeypot.core import shell_state
 from honeypot.core import honeytokens
 from honeypot.core.config import config
 from honeypot.core.identity import get_identity, reset_identity
 from honeypot.core.session import session_manager
-from honeypot.emulators.ftp import FTPHoneypot, FTPSessionState, _file_content, _stable_meta
+from honeypot.core.ftp_root import file_content as _file_content
+from honeypot.core.ftp_root import stable_meta as _stable_meta
+from honeypot.emulators.ftp import FTPHoneypot, FTPSessionState
 
 VSFTPD, PROFTPD = 4, 3
 PORT = 24610
@@ -172,11 +176,12 @@ def test_mkd_rmd_dele_and_rename_change_what_the_session_sees(ftp):
     assert "pub\r\n" in ftp._listing("", other, names_only=True)
 
 
-def test_a_sessions_tree_is_bounded(ftp):
+def test_a_sessions_tree_is_bounded(ftp, monkeypatch):
+    monkeypatch.setattr(shell_state, "MAX_DIRS_PER_SESSION", 500)
     state = FTPSessionState()
     replies = [ftp._cmd_mkd(f"d{n}", state) for n in range(600)]
     assert replies[0].startswith("257") and replies[-1].startswith("550")
-    assert len(state.tree.dirs) + len(state.tree.files) <= state.tree.MAX_ENTRIES
+    assert sum(name.startswith("d") for name, _entry in state.tree.children("/")) == 500
 
 
 # -- two dialects -------------------------------------------------------------------
@@ -206,6 +211,8 @@ async def server(tmp_path, monkeypatch):
     yield start
     for honeypot in running:
         await honeypot.stop()
+    # A session that is just ending still puts away what it left.
+    await asyncio.sleep(0.05)
 
 
 def _login():
@@ -387,3 +394,42 @@ async def test_the_banner_never_names_the_product(server, monkeypatch):
     client, banner = await asyncio.to_thread(_login)
     await asyncio.to_thread(client.quit)
     assert banner == "220 (vsFTPd 3.0.3)"
+
+
+async def test_ftp_and_the_shell_have_the_same_files(server):
+    """One machine for each address, whichever way it comes in."""
+    from honeypot.core.shell_state import shell_states
+    from honeypot.core.vfs import FsView
+
+    await server(VSFTPD)
+    shell = shell_states.get("beside")
+    shell.username, shell.client_ip, shell.place = "root", "127.0.0.1", "127.0.0.1"
+    view = FsView(shell)
+
+    def visit():
+        client = _login()
+        client = client[0] if isinstance(client, tuple) else client
+        client.storbinary("STOR incoming/x.sh", io.BytesIO(b"echo hi\n"))
+        back = []
+        client.retrbinary("RETR from-shell", back.append)
+        names = client.nlst()
+        client.delete("readme.txt")
+        client.quit()
+        return b"".join(back), names
+
+    try:
+        assert view.read("/srv/ftp/config.bak") == _file_content("/config.bak")
+        shell.write_content("/srv/ftp/from-shell", b"made in a shell\n", False, "test")
+        back, names = await asyncio.to_thread(visit)
+        assert back == b"made in a shell\n" and "from-shell" in names
+        assert view.read("/srv/ftp/incoming/x.sh") == b"echo hi\n" and view.lookup("/srv/ftp/readme.txt") is None
+    finally:
+        shell_states.drop("beside")
+
+
+def test_a_link_does_not_lead_out_of_the_ftp_root(ftp):
+    state = FTPSessionState()
+    state.tree._shell.add_link("/srv/ftp/out", "/etc")
+    state.tree._shell.add_link("/srv/ftp/secret", "/etc/shadow")
+    assert not state.tree.exists("/out") and not state.tree.exists("/secret") and not state.tree.exists("/out/passwd")
+    assert ftp._cmd_cwd("out", state).startswith("550") and ftp._cmd_size("/../../etc/passwd", state).startswith("550")

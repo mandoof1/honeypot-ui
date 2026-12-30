@@ -4,6 +4,7 @@ Every shape here is one loaders use in the wild. Addresses are from the
 RFC 5737 documentation ranges and the payload bytes are synthetic.
 """
 
+import time
 import base64
 import gzip
 
@@ -208,11 +209,13 @@ class TestTerminalOutput:
 
 class TestBounds:
     def test_pathological_input_does_not_hang(self):
+        began = time.monotonic()
         interpret(";" * 100_000)
         interpret("'" * 50_000)
         interpret("<" * 10_000)
         interpret("echo " + "\\" * 10_000)
+        assert time.monotonic() - began < 3
 
     def test_statement_count_is_capped(self):
-        result = interpret("echo x > /tmp/a;" * 5000)
-        assert len(result.writes) <= 512
+        result = interpret("echo x > /tmp/a;" * 20_000)
+        assert 5000 < len(result.writes) <= 8192

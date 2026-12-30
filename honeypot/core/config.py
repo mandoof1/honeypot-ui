@@ -74,7 +74,14 @@ def _mode_from_env() -> OperationalMode:
 
 
 def _protocols_from_env() -> list["EmulationProtocol"]:
-    raw = os.getenv("HONEYPOT_PROTOCOLS", "ssh,ftp,http")
+    return _protocols_named(os.getenv("HONEYPOT_PROTOCOLS", "ssh,ftp,http")) or [
+        EmulationProtocol.SSH,
+        EmulationProtocol.FTP,
+        EmulationProtocol.HTTP,
+    ]
+
+
+def _protocols_named(raw: str) -> list["EmulationProtocol"]:
     protocols = []
     for name in raw.split(","):
         name = name.strip().lower()
@@ -84,11 +91,7 @@ def _protocols_from_env() -> list["EmulationProtocol"]:
             protocols.append(EmulationProtocol(name))
         except ValueError:
             continue
-    return protocols or [
-        EmulationProtocol.SSH,
-        EmulationProtocol.FTP,
-        EmulationProtocol.HTTP,
-    ]
+    return protocols
 
 
 @dataclass
@@ -99,6 +102,13 @@ class HoneypotConfig:
     enabled_protocols: list[EmulationProtocol] = field(
         default_factory=_protocols_from_env
     )
+    #: Services of the same host that other engines answer, so that ``ss``,
+    #: ``ps`` and ``curl localhost`` in the shell show the whole machine.
+    host_protocols: list[EmulationProtocol] = field(
+        default_factory=lambda: _protocols_named(os.getenv("HONEYPOT_HOST_PROTOCOLS", ""))
+    )
+    #: A directory those engines share; see honeypot/core/twin.py.
+    shared_dir: str = os.getenv("HONEYPOT_SHARED_DIR", "")
 
     ssh_port: int = _int_env("HONEYPOT_SSH_PORT", 2222)
     ftp_port: int = _int_env("HONEYPOT_FTP_PORT", 2121)
@@ -188,13 +198,15 @@ class HoneypotConfig:
     #: after this many days; the backend holds the record of them.
     capture_retention_days: int = _int_env("HONEYPOT_CAPTURE_RETENTION_DAYS", 7)
     upload_retention_days: int = _int_env("HONEYPOT_UPLOAD_RETENTION_DAYS", 30)
+    #: And sooner when they take more than this, the oldest first. 0 is no limit.
+    capture_max_bytes: int = _int_env("HONEYPOT_CAPTURE_MAX_BYTES", 1024 * 1024 * 1024)
+    upload_max_bytes: int = _int_env("HONEYPOT_UPLOAD_MAX_BYTES", 2 * 1024 * 1024 * 1024)
     #: Seconds between heartbeats to the backend.
     heartbeat_interval: int = _int_env("HONEYPOT_HEARTBEAT_INTERVAL", 60)
 
     enable_anti_fingerprinting: bool = os.getenv(
         "HONEYPOT_ANTI_FINGERPRINT", "true"
     ).lower() == "true"
-    banner_rotation_interval: int = _int_env("HONEYPOT_BANNER_ROTATION", 3600)
     #: Random delay before each HTTP and FTP reply, in seconds. A few
     #: milliseconds, the scale of a server doing real work; the old 50-500 ms
     #: capped throughput and was slower than any server it imitated.
@@ -210,6 +222,9 @@ class HoneypotConfig:
     ssh_fail_delay: float = _float_env("HONEYPOT_SSH_FAIL_DELAY", 2.175)
     telnet_fail_delay: float = _float_env("HONEYPOT_TELNET_FAIL_DELAY", 2.885)
     ftp_fail_delay: float = _float_env("HONEYPOT_FTP_FAIL_DELAY", 3.031)
+    #: How long a Telnet client that answers none of the options is left with
+    #: nothing, as telnetd leaves it for good. 0: for good here as well.
+    telnet_patience: float = _float_env("HONEYPOT_TELNET_PATIENCE", 10.0)
     #: Refusals that may be waiting out that pause at one moment, across all
     #: protocols. Past it a refusal is sent without the pause.
     fail_delay_max_pending: int = _int_env("HONEYPOT_FAIL_DELAY_MAX_PENDING", 256)

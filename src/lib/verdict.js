@@ -115,6 +115,10 @@ const EVENT_TEXT = {
   honeytoken_used: 'Honeytoken used',
   connection_refused: 'Connection refused by the engine',
   direct_tcpip: 'Asked the decoy to forward a connection',
+  outbound_connection_attempt: 'Tried to open a connection from the shell',
+  credential_entered: 'Typed a password into a program',
+  returning_visitor: 'Came back to a machine changed earlier',
+  unfinished_line: 'Left a line unfinished',
 }
 
 function endpoint(host, port) {
@@ -133,6 +137,21 @@ function eventDetail(event) {
     const to = endpoint(event.dest_host || event.host, event.dest_port || event.port)
     const from = endpoint(event.orig_host, event.orig_port)
     return [to && `to ${to}`, from && `from ${from}`].filter(Boolean).join(', ')
+  }
+  if (event.event_type === 'outbound_connection_attempt') {
+    const to = endpoint(event.host, event.port)
+    return [to && `to ${to}`, event.via && `through ${event.via}`, 'not connected'].filter(Boolean).join(', ')
+  }
+  if (event.event_type === 'credential_entered') {
+    return [event.program, event.account && `for ${event.account}`, event.target && `at ${event.target}`].filter(Boolean).join(' ')
+  }
+  if (event.event_type === 'returning_visitor') {
+    const how = event.kind && `with a planted ${event.kind === 'key' ? 'key' : 'password'}`
+    return [how, event.account && `for ${event.account}`, event.address && `last changed from ${event.address}`]
+      .filter(Boolean).join(', ')
+  }
+  if (event.event_type === 'unfinished_line') {
+    return String(event.detail || '')
   }
   if (event.event_type === 'connection_refused') {
     const count = typeof event.count === 'number' && event.count > 1 ? `${event.count} connections` : ''
@@ -160,6 +179,29 @@ export function notableEvents(session) {
     rows.push({ type: event.event_type, text: EVENT_TEXT[event.event_type], detail, at: at ?? null })
   }
   return rows
+}
+
+const CUT_TEXT = {
+  entries: ['command left out of the transcript', 'commands left out of the transcript'],
+  commands: ['command not recorded', 'commands not recorded'],
+  transcript: ['command or answer shortened', 'commands or answers shortened'],
+  outputs: ['long answer shortened', 'long answers shortened'],
+  events: ['event not recorded', 'events not recorded'],
+  credentials: ['login attempt not recorded', 'login attempts not recorded'],
+  typed_credentials: ['typed password not recorded', 'typed passwords not recorded'],
+}
+
+/** What the engine dropped from this session to stay within its limits. */
+export function cutNotes(session) {
+  const cut = session?.signals?.truncated
+  if (!cut || typeof cut !== 'object') return []
+  return Object.entries(cut)
+    .filter(([, count]) => typeof count === 'number' && count > 0)
+    .map(([name, count]) => {
+      const text = CUT_TEXT[name]
+        || (name.startsWith('uploads') ? ['uploaded file not kept', 'uploaded files not kept'] : [`${name} item dropped`, `${name} items dropped`])
+      return `${count.toLocaleString()} ${text[count === 1 ? 0 : 1]}`
+    })
 }
 
 /**

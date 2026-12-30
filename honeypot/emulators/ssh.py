@@ -23,14 +23,16 @@ component would be a far worse trade than a maintained library.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import hashlib
 import logging
 import os
 import struct
-from typing import Optional
+from typing import Callable, Optional
 
 import asyncssh
 
+from honeypot.capture import scp
 from honeypot.capture.flow import FlowMeter
 from honeypot.capture.sftp import DecoySFTPServer, wait_for_transfers
 from honeypot.capture.shell_capture import flush_session_files
@@ -39,9 +41,11 @@ from honeypot.core import shell_dispatch
 from honeypot.core.config import config
 from honeypot.core.login_delay import login_delay
 from honeypot.core.login_policy import FAKE_USERS, SOFT_ACCEPT_AFTER, login_policy  # noqa: F401 - re-exported
+from honeypot.core.returning import returning
 from honeypot.core.session import session_manager
-from honeypot.core.shell_dispatch import LineEditor
+from honeypot.core.terminal import Hangup, Terminal
 from honeypot.core.shell_state import shell_states
+from honeypot.core.streams import STDERR
 from honeypot.adaptive.ssh_profile import (
     apply_extra_kex_algs,
     apply_host_key_algs,
@@ -62,6 +66,12 @@ logger = logging.getLogger(__name__)
 #: thrown away. An exec request has to fit in one SSH packet anyway, so this
 #: mainly bounds what an interactive session can accumulate.
 MAX_COMMAND_LENGTH = 256 * 1024
+#: Most of a payload streamed to a command that is kept, and how long a
+#: silent client is waited for in the middle of one.
+MAX_STREAMED_BYTES = 16 * 1024 * 1024
+STREAM_IDLE_TIMEOUT = 20.0
+#: Seconds a command cut off by the client is given to finish.
+FINISH_TIMEOUT = 5
 MAX_AUTH_ATTEMPTS = 6
 
 #: Failed attempts per source address; the login policy owns it. Kept under
@@ -131,22 +141,59 @@ class _SessionState:
         self.auth_attempts = 0
         #: Exit status of the last command, which is the channel's.
         self.exit_status = 0
+        #: Channels still being served.
+        self.handlers: set[asyncio.Task] = set()
 
 
-async def _close_session(session_id: str, shell) -> None:
+async def _close_session(session_id: str, handlers: set[asyncio.Task] = frozenset()) -> None:
     """Record what the session wrote, then end it — whatever goes wrong.
 
     Each step used to follow the last with nothing guarding it, so an OSError
     while flushing a file skipped ``end_session`` and the session was never
     delivered at all.
+
+    A command that was still taking its input when the connection went gets
+    ``FINISH_TIMEOUT`` to end; what it wrote is part of the session.
     """
+    # Held from here on, so nothing else can drop it: the content of every
+    # file the session wrote is in it.
+    shell = shell_states.peek(session_id)
     try:
+        if handlers:
+            await asyncio.wait(set(handlers), timeout=FINISH_TIMEOUT)
         await wait_for_transfers(session_id)
+        shell = shell_states.pop(session_id) or shell
+        shell_dispatch.end_shell(session_id, shell)
         await flush_session_files(session_id, shell)
     except Exception as exc:
         logger.warning("Could not flush files for session %s: %s", session_id, exc)
     finally:
         await session_manager.end_session(session_id)
+
+
+class _Channel(asyncssh.SSHServerChannel):
+    """A channel that takes a command as it was sent.
+
+    A real sshd hands the bytes to the shell. The library refuses a command
+    that is not UTF-8, before anything here has seen it.
+    """
+
+    def _process_exec_request(self, packet) -> bool:
+        command = packet.get_string()
+        packet.check_end()
+        return self._start_session(command=command.decode("utf-8", "surrogateescape"))
+
+    @classmethod
+    def for_connection(cls, conn: asyncssh.SSHServerConnection) -> Callable[..., "_Channel"]:
+        """What the connection is to make its channels with."""
+        make = conn.create_server_channel
+
+        def created(*args, **kwargs) -> "_Channel":
+            channel = make(*args, **kwargs)
+            channel.__class__ = cls
+            return channel
+
+        return created
 
 
 class _HoneypotSSHServer(asyncssh.SSHServer):
@@ -173,6 +220,7 @@ class _HoneypotSSHServer(asyncssh.SSHServer):
         loop = asyncio.get_running_loop()
         self.connected_at = loop.time()
         conn.set_extra_info(honeypot_server=self)
+        conn.create_server_channel = _Channel.for_connection(conn)
         # Admission before the key exchange: a blocked or over-quota address
         # used to be refused only in begin_auth, after it had cost a full KEX
         # on the event loop.
@@ -221,11 +269,8 @@ class _HoneypotSSHServer(asyncssh.SSHServer):
             task.add_done_callback(_close_tasks.discard)
         if self.state.session_id:
             # connection_lost is synchronous; hand the close off to the loop.
-            # The shell state is taken *now*, before anything else can drop
-            # it: it holds the content of every file the session wrote, and
-            # the session must not be finalised until those are recorded.
-            shell = shell_states.pop(self.state.session_id)
-            task = asyncio.create_task(_close_session(self.state.session_id, shell))
+            # The session must not be finalised until what it wrote is in it.
+            task = asyncio.create_task(_close_session(self.state.session_id, self.state.handlers))
             _close_tasks.add(task)
             task.add_done_callback(_close_tasks.discard)
 
@@ -246,7 +291,7 @@ class _HoneypotSSHServer(asyncssh.SSHServer):
                     session_id, "ssh_client_banner", {"banner": banner},
                 )
             await self._record_fingerprints()
-            await _close_session(session_id, shell_states.pop(session_id))
+            await _close_session(session_id)
         except Exception:
             # Never let bookkeeping for a connection that is already gone
             # disturb the ones that are not.
@@ -319,9 +364,9 @@ class _HoneypotSSHServer(asyncssh.SSHServer):
         return True
 
     def public_key_auth_supported(self) -> bool:
-        # Advertised so key-based attempts are captured too. Every key is
-        # rejected, but the offered public key is recorded first — automated
-        # campaigns reuse keys, which makes them a durable IoC.
+        # Advertised so key-based attempts are captured too. A key is refused
+        # unless a visitor planted it here, but it is recorded first:
+        # automated campaigns reuse keys, which makes them a durable IoC.
         return True
 
     def kbdint_auth_supported(self) -> bool:
@@ -351,14 +396,8 @@ class _HoneypotSSHServer(asyncssh.SSHServer):
         )
 
         if accepted:
-            state.authenticated = True
-            state.is_root = username == "root"
-            # Each account starts in its own home, and the emulator's view of
-            # the shell is set to match, or `pwd` and the prompt disagree from
-            # the first command.
-            state.cwd = shell_dispatch.start_shell(
-                state.session_id, username, state.is_root, self.source_ip, self.source_port
-            )
+            self._enter(username)
+            await shell_dispatch.note_return(state.session_id, self.source_ip, username)
             await adaptive_engine.profile_actor(
                 state.session_id,
                 self.source_ip,
@@ -384,7 +423,29 @@ class _HoneypotSSHServer(asyncssh.SSHServer):
             )
         return False
 
+    def _enter(self, username: str) -> None:
+        """The account is theirs: set its shell up."""
+        state = self.state
+        state.authenticated, state.username = True, username
+        # Each account starts in its own home, and the emulator's view of
+        # the shell is set to match, or `pwd` and the prompt disagree from
+        # the first command.
+        state.cwd, state.is_root = shell_dispatch.start_shell(
+            state.session_id, username, self.source_ip, self.source_port)
+        shell = shell_states.get(state.session_id)
+        # No terminal until one is asked for.
+        shell.hang_up, shell.seated = self._conn.abort, False
+
+    def auth_completed(self) -> None:
+        """Logged in. A key is only known to be theirs by now."""
+        if self.state.authenticated or self.state.session_id is None:
+            return
+        self._enter(self.state.username)
+        self._later(shell_dispatch.note_return(self.state.session_id, self.source_ip, self.state.username, True))
+
     async def validate_public_key(self, username: str, key) -> bool:
+        """Whether a key opens the account: only one that a visitor planted."""
+        self.state.username = username
         try:
             fingerprint = key.get_fingerprint()
         except Exception:
@@ -394,7 +455,10 @@ class _HoneypotSSHServer(asyncssh.SSHServer):
             "ssh_pubkey_offered",
             {"username": username, "fingerprint": fingerprint},
         )
-        return False
+        blob = getattr(key, "public_data", b"")
+        return bool(blob) and (
+            returning.key_opens(self.source_ip, username, blob)
+            or returning.planted_by(self.source_ip, username, blob) is not None)
 
     # -- forwarding ----------------------------------------------------------
 
@@ -403,9 +467,10 @@ class _HoneypotSSHServer(asyncssh.SSHServer):
         if not self.state.session_id or self._forward_events >= MAX_FORWARD_EVENTS:
             return
         self._forward_events += 1
-        task = asyncio.ensure_future(
-            session_manager.record_network_event(self.state.session_id, event_type, details)
-        )
+        self._later(session_manager.record_network_event(self.state.session_id, event_type, details))
+
+    def _later(self, work) -> None:
+        task = asyncio.ensure_future(work)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -534,11 +599,12 @@ class SSHHoneypot(BaseEmulator):
             server_factory=lambda: _HoneypotSSHServer(self),
             server_host_keys=self._host_keys(),
             process_factory=self._handle_process,
-            # sftp and scp uploads land in an in-memory filesystem and are
-            # captured; see capture/sftp.py. Refusing the subsystem, as this
-            # used to, is not what a stock sshd does.
+            # sftp uploads land in an in-memory filesystem and are captured;
+            # see capture/sftp.py. Refusing the subsystem, as this used to, is
+            # not what a stock sshd does. scp is a program run like any other
+            # (``_copy``): asyncssh's own answers as no scp does.
             sftp_factory=DecoySFTPServer,
-            allow_scp=True,
+            allow_scp=False,
             server_version=profile.version_string,
             kex_algs=profile.kex_algs,
             encryption_algs=profile.encryption_algs,
@@ -590,11 +656,30 @@ class SSHHoneypot(BaseEmulator):
         process.stdout.write(shell_dispatch.encode(text, pty))
         await process.stdout.drain()
 
+    async def _write_reply(self, process, reply: shell_dispatch.Reply, pty: bool) -> None:
+        """Send a command's output, each stream down its own channel.
+
+        A terminal has one screen and gets both together. Without one, ``ssh
+        host cmd 2>/dev/null`` on the client's side has to silence errors
+        and nothing else.
+        """
+        if pty:
+            await self._write(process, reply.text, True)
+            return
+        for fd, piece in reply.streams:
+            stream = process.stderr if fd == STDERR else process.stdout
+            stream.write(shell_dispatch.encode(piece, False))
+            await stream.drain()
+
     async def _handle_process(self, process: asyncssh.SSHServerProcess) -> None:
         conn = process.get_extra_info("connection")
         server: _HoneypotSSHServer = conn.get_extra_info("honeypot_server")
         state = server.state
 
+        current = asyncio.current_task()
+        if current is not None:
+            state.handlers.add(current)
+            current.add_done_callback(state.handlers.discard)
         try:
             # The whole channel, exec or shell, lives within the session cap.
             await asyncio.wait_for(
@@ -612,12 +697,25 @@ class SSHHoneypot(BaseEmulator):
         except Exception as exc:
             logger.error("SSH session error: %s", exc, exc_info=True)
         finally:
-            if not process.is_closing():
+            shell = shell_states.peek(state.session_id)
+            if shell is not None and shell.rebooting:
+                # The machine went down: nothing says goodbye.
+                conn.abort()
+            elif not process.is_closing():
                 process.exit(state.exit_status & 0xFF)
 
     async def _serve_process(self, process, server, state) -> None:
         try:
+            term, shell = process.get_terminal_type(), shell_states.get(state.session_id)
+            if term is not None or not shell.term:
+                # A command run beside an open shell does not take its terminal.
+                shell_states.attach(state.session_id, (term or "")[:64], term is not None)
+                shell.asked = (process.command or "")[:MAX_COMMAND_LENGTH]
             if process.command:
+                copy = scp.requested(process.command[:MAX_COMMAND_LENGTH])
+                if copy is not None:
+                    await self._copy(process, state, process.command[:MAX_COMMAND_LENGTH], copy)
+                    return
                 # `ssh host 'command'` — how most automated campaigns arrive.
                 # One shot: run it through the emulation layer and exit.
                 await self._run_command(process, server, state, process.command)
@@ -637,46 +735,83 @@ class SSHHoneypot(BaseEmulator):
         except (asyncssh.BreakReceived, asyncssh.TerminalSizeChanged):
             pass
 
-    async def _dispatch(self, server, state, command: str, pty: bool) -> str:
-        response, state.exit_status = await shell_dispatch.run_command(
-            state.session_id, server.source_ip, state, command, pty
-        )
-        return response
+    async def _copy(self, process, state, command: str, request: scp.Request) -> None:
+        """The program a client's ``scp`` runs at this end."""
+        entry = await session_manager.record_command(state.session_id, command)
+        files = DecoySFTPServer(process.channel)
+
+        async def write(data: bytes) -> None:
+            process.stdout.write(data)
+            await process.stdout.drain()
+
+        state.exit_status = 1
+        try:
+            state.exit_status = await scp.ScpEnd(files, process.stdin.read, write, request).run()
+        finally:
+            await files.exit()
+            await session_manager.set_command_result(state.session_id, entry, "", state.exit_status)
+
+    async def _dispatch(self, server, state, command: str, pty: bool, **how) -> shell_dispatch.Reply:
+        reply = await shell_dispatch.run(state.session_id, server.source_ip, state, command, pty, **how)
+        state.exit_status = reply.status
+        return reply
 
     async def _run_command(self, process, server, state, command: str) -> None:
         command = command[:MAX_COMMAND_LENGTH]
         pty = process.get_terminal_type() is not None
-        response = await self._dispatch(server, state, command, pty)
-        await self._write(process, response, pty)
+        stdin = None
+        wanted = None if pty else shell_dispatch.stdin_wanted(command)
+        if wanted is not None:
+            stdin, _rest = await self._take_input(process, b"", wanted.limit)
+        reply = await self._dispatch(server, state, command, pty, shell="command", stdin=stdin)
+        await self._write_reply(process, reply, pty)
+        shell = shell_states.peek(state.session_id)
+        if shell is not None and shell.nested and not reply.left:
+            # `ssh host sh`: the shell it started reads what the client sends.
+            if pty:
+                await self._interactive_shell(process, server, state, greet=False)
+            else:
+                await self._script_shell(process, server, state)
 
-    async def _prompt(self, state) -> str:
-        return await mode_handler.handle_interaction(
-            state.session_id,
-            "ssh",
-            "prompt",
-            {
-                "username": state.username,
-                "hostname": self._hostname,
-                "cwd": state.cwd,
-                "is_root": state.is_root,
-            },
-        )
+    async def _take_input(self, process, buffered: bytes, limit: Optional[int]) -> tuple[bytes, bytes]:
+        """Input a command reads for itself: (its bytes, what is left over).
 
-    def _leaves_shell(self, state, command: str) -> bool:
-        """Whether ``command`` is an ``exit`` that ends the session.
-
-        Sets the exit status it asks for. An ``exit`` typed inside a nested
-        ``bash`` only leaves that.
+        Up to ``limit`` bytes, or to the end of the stream. A client that
+        goes quiet without closing it is given up on, and what it did send
+        is kept: half a payload is evidence too. What is arriving counts
+        against the same limits as what is stored, or a client could hold
+        sixteen megabytes on each of any number of channels.
         """
-        status = shell_dispatch.parse_exit(command, state.exit_status)
-        if status is None:
-            return False
-        shell = shell_states.get(state.session_id)
-        if shell.subshells > 0:
-            shell.subshells -= 1
-            return False
-        state.exit_status = status
-        return True
+        data = bytearray(buffered)
+        most = MAX_STREAMED_BYTES if limit is None else min(limit, MAX_STREAMED_BYTES)
+        shell = shell_states.get(process.get_extra_info("connection").get_extra_info("honeypot_server").state.session_id)
+        counted = 0
+        try:
+            while len(data) < most and shell.room_for(len(data) - counted):
+                shell.arriving += len(data) - counted
+                counted = len(data)
+                if not await self._more_input(process, data):
+                    break
+        finally:
+            shell.arriving -= counted
+        return bytes(data[:most]), bytes(data[most:])
+
+    @staticmethod
+    async def _more_input(process, data: bytearray) -> bool:
+        """Add what the client sends next; False when there is no more."""
+        while True:
+            try:
+                chunk = await asyncio.wait_for(process.stdin.read(65536), timeout=STREAM_IDLE_TIMEOUT)
+            except asyncio.TimeoutError:
+                return False
+            except asyncssh.TerminalSizeChanged:
+                continue
+            except (asyncssh.Error, OSError):
+                # Cut off midway. The command still runs on what arrived, as
+                # it would on a real host, and the file is recorded.
+                return False
+            data += chunk
+            return bool(chunk)
 
     async def _script_shell(self, process, server, state) -> None:
         """A shell with no terminal: ``ssh host < script`` or ``ssh -T``.
@@ -686,138 +821,115 @@ class SSHHoneypot(BaseEmulator):
         a MOTD and a prompt into a pipe, as this used to, is something a
         client reading that pipe notices at once.
         """
-        buffer = ""
+        buffer = b""
         pending: Optional[HeredocBuffer] = None
+        started = 0
+        number = 0
         idle_timeout = config.connection_timeout or DEFAULT_IDLE_TIMEOUT
         at_eof = False
-        while not at_eof:
-            try:
-                data = await asyncio.wait_for(process.stdin.read(4096), timeout=idle_timeout)
-            except asyncio.TimeoutError:
-                return
-            except asyncssh.TerminalSizeChanged:
-                continue
-            if data:
-                text = data.decode("utf-8", errors="replace")
-                session = await session_manager.get_session(state.session_id)
-                if session is not None:
-                    session.keystroke_total += len(text)
-                buffer += text
-            else:
-                at_eof = True
-                if buffer and not buffer.endswith("\n"):
-                    buffer += "\n"
-            if len(buffer) > 4 * MAX_COMMAND_LENGTH:
-                buffer = buffer[-4 * MAX_COMMAND_LENGTH:]
 
-            while "\n" in buffer:
-                line, buffer = buffer.split("\n", 1)
-                line = line.rstrip("\r")[:MAX_COMMAND_LENGTH]
-                if pending is not None:
-                    # Inside a heredoc: the line is content, whitespace and
-                    # all, until the delimiter closes it.
-                    pending.feed(line)
-                    if pending.open:
-                        continue
-                    command, pending = pending.text(), None
-                else:
-                    command = line.strip()
-                    if command and needs_continuation(command):
-                        # bash keeps reading until the heredoc closes.
-                        pending = HeredocBuffer(command, MAX_COMMAND_LENGTH)
-                        continue
-                if not command:
-                    continue
-                if self._leaves_shell(state, command):
+        async def run(command: str, line: int, stdin: Optional[bytes] = None) -> bool:
+            """Run one command; whether the shell goes on afterwards."""
+            reply = await self._dispatch(
+                server, state, command, False, shell="input", line=line, stdin=stdin
+            )
+            await self._write_reply(process, reply, False)
+            return not reply.left
+
+        try:
+            while not at_eof:
+                try:
+                    data = await asyncio.wait_for(process.stdin.read(4096), timeout=idle_timeout)
+                except asyncio.TimeoutError:
                     return
-                await self._write(process, await self._dispatch(server, state, command, False), False)
-        if pending is not None:
-            # The input ended inside a heredoc: run what there is of it.
-            await self._write(process, await self._dispatch(server, state, pending.text(), False), False)
-
-    async def _interactive_shell(self, process, server, state) -> None:
-        welcome = await mode_handler.handle_interaction(
-            state.session_id,
-            "ssh",
-            "auth_success",
-            {"source_ip": server.source_ip, "username": state.username},
-        )
-        await self._write(process, (welcome or "") + await self._prompt(state), True)
-
-        shell = shell_states.get(state.session_id)
-        editor = LineEditor(MAX_COMMAND_LENGTH, shell.history)
-        #: Lines of a heredoc still waiting for their delimiter.
-        pending: Optional[HeredocBuffer] = None
-        idle_timeout = config.connection_timeout or DEFAULT_IDLE_TIMEOUT
-        while not process.stdin.at_eof():
-            try:
-                data = await asyncio.wait_for(process.stdin.read(1024), timeout=idle_timeout)
-            except asyncio.TimeoutError:
-                process.stdout.write(b"\r\nConnection timed out.\r\n")
-                return
-            except asyncssh.TerminalSizeChanged:
-                continue
-
-            if not data:
-                return
-
-            echo = bytearray()
-            for char in data.decode("utf-8", errors="replace"):
-                await session_manager.record_keystroke(state.session_id, char)
-                # Echo locally: the client is in raw mode and shows nothing
-                # unless the server sends it back.
-                echoed, event = editor.feed(char)
-                echo += echoed
-                if event is None:
+                except asyncssh.TerminalSizeChanged:
                     continue
-                process.stdout.write(bytes(echo))
-                echo.clear()
-                kind, line = event
-
-                if kind == "eof":
-                    process.stdout.write(b"logout\r\n")
-                    return
-                if kind == "interrupt":
-                    # Ctrl-C abandons the line, and a heredoc being typed.
-                    pending = None
-                    await self._write(process, await self._prompt(state), True)
-                    continue
-                if kind == "redraw":
-                    await self._write(process, await self._prompt(state) + editor.buffer, True)
-                    continue
-
-                if pending is not None:
-                    # Inside a heredoc: the line is content, whitespace
-                    # and all, until the delimiter closes it. Each line
-                    # is checked against the delimiter owed, not re-lexed
-                    # with everything before it.
-                    pending.feed(line)
-                    if pending.open:
-                        process.stdout.write(b"> ")
-                        continue
-                    command, pending = pending.text(), None
+                if data:
+                    session = await session_manager.get_session(state.session_id)
+                    if session is not None:
+                        session.keystroke_total += len(data)
+                    buffer += data
                 else:
-                    command = line.strip()
-                    if command and needs_continuation(command):
-                        # bash keeps reading until the heredoc closes.
-                        pending = HeredocBuffer(command, MAX_COMMAND_LENGTH)
-                        process.stdout.write(b"> ")
-                        continue
-                if not command:
-                    await self._write(process, await self._prompt(state), True)
-                    continue
+                    at_eof = True
+                    if buffer and not buffer.endswith(b"\n"):
+                        buffer += b"\n"
+                if len(buffer) > 4 * MAX_COMMAND_LENGTH and b"\n" not in buffer:
+                    buffer = buffer[-4 * MAX_COMMAND_LENGTH:]
 
-                if shell_dispatch.parse_exit(command, 0) is not None:
-                    nested = shell.subshells > 0
-                    if self._leaves_shell(state, command):
-                        process.stdout.write(b"logout\r\n")
+                while b"\n" in buffer:
+                    raw, buffer = buffer.split(b"\n", 1)
+                    line = raw.decode("utf-8", errors="replace").rstrip("\r")[:MAX_COMMAND_LENGTH]
+                    number += 1
+                    if pending is not None:
+                        # Inside a here-document, a quote or a loop: the line
+                        # is content until something closes it.
+                        pending.feed(line)
+                        if pending.open:
+                            continue
+                        command, pending = pending.text(), None
+                    else:
+                        command, started = line.strip(), number - 1
+                        if command and needs_continuation(command):
+                            # bash keeps reading until it is complete.
+                            pending = HeredocBuffer(command, MAX_COMMAND_LENGTH)
+                            continue
+                    if not command:
+                        continue
+                    if shell_dispatch.leaves_shell(state.session_id, state, command):
                         return
-                    if nested:
-                        await self._write(process, "exit\n" + await self._prompt(state), True)
-                        continue
+                    stdin = None
+                    wanted = shell_dispatch.stdin_wanted(command)
+                    if wanted is not None:
+                        # The command shares its input with the shell: what
+                        # follows is its data, not more commands.
+                        stdin, buffer = await self._take_input(process, buffer, wanted.limit)
+                        at_eof = at_eof or wanted.limit is None or len(stdin) < wanted.limit
+                    if not await run(command, started, stdin):
+                        return
+        finally:
+            if pending is not None:
+                # The input ended, or the client went away, in the middle of
+                # something: run what there is of it, so it is recorded.
+                unfinished, pending = pending.text(), None
+                await run(unfinished, started)
 
-                response = await self._dispatch(server, state, command, True)
-                await self._write(process, response + await self._prompt(state), True)
-            if echo:
-                process.stdout.write(bytes(echo))
-                await process.stdout.drain()
+    async def _interactive_shell(self, process, server, state, greet: bool = True) -> None:
+        idle_timeout = config.connection_timeout or DEFAULT_IDLE_TIMEOUT
+        decode = codecs.getincrementaldecoder("utf-8")("replace").decode
+
+        async def receive() -> str:
+            while True:
+                try:
+                    data = await asyncio.wait_for(process.stdin.read(1024), timeout=idle_timeout)
+                except (asyncssh.TerminalSizeChanged, asyncssh.BreakReceived):
+                    continue
+                except asyncssh.SignalReceived as sent:
+                    # A client may send a signal instead of the key for it.
+                    if sent.signal != "INT":
+                        return ""
+                    data = b"\x03"
+                except (asyncssh.Error, OSError):
+                    # The connection went, not just the input.
+                    return ""
+                if not data:
+                    return ""
+                text = decode(data)
+                await session_manager.record_keystrokes(state.session_id, text)
+                if text:
+                    return text
+
+        async def send(data: bytes) -> None:
+            process.stdout.write(data)
+            await process.stdout.drain()
+
+        def size() -> tuple[int, int]:
+            width, height = process.get_terminal_size()[:2]
+            return width or 80, height or 24
+
+        terminal = Terminal(receive, send, size)
+        try:
+            await shell_dispatch.interactive(
+                state.session_id, server.source_ip, state, terminal, MAX_COMMAND_LENGTH, greet)
+        except Hangup as gone:
+            if gone.idle:
+                process.stdout.write(b"\r\nConnection timed out.\r\n")

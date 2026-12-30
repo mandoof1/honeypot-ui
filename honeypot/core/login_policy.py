@@ -16,6 +16,10 @@ So an accepted (source, username, password) is remembered for a week and
 honoured on return. It is stored as a digest, not as the credential, and
 persisted beside the host identity so a restart does not forget it.
 
+A visitor who changed a password, or made an account, has to log in with that
+from then on, and whoever else comes with it is let in as well: that is how the
+next stage arrives. ``core/returning.py`` knows what was changed.
+
 The planted login from ``core/honeytokens.py`` is always accepted: whoever
 presents it read it out of the decoy's own files, and what they do next is
 exactly what the plant is for.
@@ -33,6 +37,7 @@ import time
 from typing import Optional
 
 from honeypot.core.config import config
+from honeypot.core.returning import returning
 
 logger = logging.getLogger(__name__)
 
@@ -145,16 +150,22 @@ class LoginPolicy:
         planted = username == tokens.username and password == tokens.password
         advertised = expected is not None and password == expected
         persistent = expected is not None and prior_failures >= SOFT_ACCEPT_AFTER
-        returning = self.remembered(source_ip, username, password)
+        changed = returning.changed_password(source_ip, username, password)
+        if changed is None:
+            known = (
+                advertised or self.remembered(source_ip, username, password)
+                or returning.planted_by(source_ip, username, password.encode("utf-8", "replace")) is not None)
+        else:
+            known = changed
 
-        if not (planted or advertised or persistent or returning):
+        if not (planted or known or persistent):
             if len(self.failures) >= MAX_TRACKED_IPS:
                 self.failures.clear()
             self.failures[source_ip] = prior_failures + 1
             return False
 
         self.failures.pop(source_ip, None)
-        if persistent and not advertised:
+        if persistent and not known:
             # The guess that "worked": whoever reuses it must get in too.
             self.remember(source_ip, username, password)
         return True

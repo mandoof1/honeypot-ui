@@ -24,6 +24,8 @@ import ipaddress
 import re
 from typing import Iterable
 
+from app.core import urls
+
 MAX_PER_TYPE = 200
 
 # --------------------------------------------------------------------------
@@ -88,7 +90,7 @@ _IPV4 = re.compile(
     r"(?<![\d.])((?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d))(?::(\d{1,5}))?(?![\d.])"
 )
 _URL = re.compile(
-    r"\b((?:https?|ftp|tftp|stratum\+(?:tcp|ssl|tls)|wss?|irc)://[^\s'\"<>`\\\x00-\x1f]{3,2000})",
+    r"(?<![A-Za-z_])((?:https?|ftp|tftp|stratum\+(?:tcp|ssl|tls)|wss?|irc)://[^\s'\"<>`\\\x00-\x1f]{3,2000})",
     re.IGNORECASE,
 )
 _EMAIL = re.compile(r"(?<![\w.+-])([A-Za-z0-9._%+-]{1,64}@((?:[A-Za-z0-9-]{1,63}\.){1,8}[A-Za-z]{2,24}))\b")
@@ -109,10 +111,6 @@ def ip_scope(address: str) -> str:
     except ValueError:
         return "invalid"
     return "private" if any(ip in net for net in _NON_ROUTABLE) else "public"
-
-
-def _clean_url(url: str) -> str:
-    return url.rstrip(").,;:'\"]}>")
 
 
 # --------------------------------------------------------------------------
@@ -229,7 +227,7 @@ def extract(texts: Iterable[tuple[str, str]]) -> dict:
         mentions_bot = "telegram" in lowered or "bot" in lowered
 
         for match in _URL.finditer(text):
-            url = _clean_url(match.group(1))
+            url = urls.ended(match, text, 1)
             host = re.sub(r"^[a-z+]+://", "", url, flags=re.IGNORECASE).split("/", 1)[0].split("@")[-1].split(":")[0]
             if host.lower() in _BENIGN_DOMAINS:
                 continue

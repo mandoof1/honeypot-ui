@@ -1,0 +1,188 @@
+tftp
+tftp x
+tftp -g -r x 198.51.100.1; echo $?
+busybox tftp
+busybox ftpget
+busybox curl http://x/
+busybox nohup ls
+busybox perl
+busybox python3
+busybox apt
+busybox bash -c id
+busybox sudo id
+busybox git
+busybox systemctl
+busybox lsof
+busybox openssl
+busybox ss
+busybox useradd
+busybox lscpu
+busybox chattr
+busybox dig
+busybox host
+busybox file /bin/ls
+busybox join
+busybox passwd --help 2>&1 | head -3
+busybox nc 2>&1 | head -4
+busybox ash -c 'echo hi'
+busybox bzip2 --help 2>&1 | head -3
+busybox which ls
+busybox awk 'BEGIN{print 1}'
+busybox egrep root /etc/passwd
+nohup tftp x; echo $?
+command tftp
+xargs tftp </dev/null
+timeout 3 tftp x
+which tftp ftpget
+busybox vi --help 2>&1 | head -4
+busybox telnet
+busybox adjtimex --help
+busybox chattr --help
+busybox static-sh -c 'echo $((1+2))'
+busybox cat /etc/hostname | wc -l
+busybox rm
+busybox mkdir
+busybox wget --help 2>/dev/null; echo $?
+busybox grep
+busybox tar
+busybox kill
+type tftp ftpget; which tftp; command -v tftp; echo $?
+nano x; echo $?
+nano
+vim new.txt | wc -c
+vi +q | wc -c; echo $?
+od -An -tx1 -N64 /bin/busybox
+od -An -tx1 -N20 /bin/echo
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox cat nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox cat d; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox ls nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox rm nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox rm d; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox rmdir nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox rmdir /etc; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox cp nope x; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox cp d x; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox cp f; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox mv nope x; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox mkdir d; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox mkdir /nope/x; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox touch /nope/x; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox head nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox tail nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox wc nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox wc d; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox grep x nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox grep x d; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox sort nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox sort g; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox sed -n p nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox awk 1 nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox md5sum nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox sha256sum nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox stat nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox chmod 755 nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox chmod zz f; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox chown root nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox ln -s f l; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox ln nope z; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox du nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox find d; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox cut -c1 nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox tr; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox cat -z; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox ls -z; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox rm; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox cp; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox mv; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox mkdir; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox touch; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox chmod; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox kill; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox kill 99999; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox kill abc; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox dd if=nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox dd if=f of=/dev/null; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox tar xf nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox gzip nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox gunzip nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox gunzip f; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox zcat nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox wget; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox nc; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox hostname -x; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox id nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox uname -x; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox sleep; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox sleep x; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox seq; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox seq a; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox basename; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox dirname; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox readlink nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox readlink f; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox cmp f nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox diff f nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox diff f g; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox strings nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox tee /nope/x; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox echo -e a\tb; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox test; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox expr; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox expr 1 + a; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox which nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox pidof nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox mount /nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox ps -z; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox top -z; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox date -z; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox date zz; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox uniq nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox od nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox nohup; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox nohup nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox chroot; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox losetup -z; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox ifconfig nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox route -z; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox ping; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox ping nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox tftp; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox ftpget; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox traceroute; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox crontab -l; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox su nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox passwd nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox adduser; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox deluser nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox whoami; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox tty; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox usleep; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox watch; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox timeout; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox time; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox realpath f; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox mktemp -z; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox install; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox split nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox tac nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox comm; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox paste nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox fold nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox nl nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox sum nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox cksum nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox base64 nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox ar; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox cpio; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox unzip nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox bzip2 nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox bunzip2 f; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox dmesg -z; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox sysctl nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox arp -z; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox netstat -z; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox sh nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox ash -c nope; echo $?
+cd /tmp; mkdir d; echo hi > f; printf 'b\na\n' > g; ln -s f l; busybox nope; echo $?
+busybox kill -l
+busybox kill -l 9; busybox kill -l KILL; busybox kill -l 99; echo $?

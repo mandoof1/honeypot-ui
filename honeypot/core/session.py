@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -15,7 +16,8 @@ import httpx
 
 from honeypot.capture.flow import FlowMeter
 from honeypot.core.config import config
-from honeypot.core.retention import prune_captures
+from honeypot.core.retention import is_session_capture, prune_captures, prune_to_size
+from honeypot.core.shell_state import looks_runnable
 from honeypot.core.spool import Spool
 
 logger = logging.getLogger(__name__)
@@ -35,6 +37,9 @@ class SessionRecord:
     network_events: list[dict] = field(default_factory=list)
     keystrokes: list[dict] = field(default_factory=list)
     authentication_attempts: list[dict] = field(default_factory=list)
+    #: Passwords typed at a prompt inside the shell: ``ssh``, ``su``, ``passwd``.
+    #: Apart from the logins, which say how the client got in.
+    typed_credentials: list[dict] = field(default_factory=list)
     metadata: dict = field(default_factory=dict)
     keystroke_total: int = 0
     #: How many of network_events are of a type the backend acts on.
@@ -90,6 +95,7 @@ class SessionRecord:
     MAX_COMMANDS = 2000
     MAX_NETWORK_EVENTS = 500
     MAX_AUTH_ATTEMPTS = 200
+    MAX_TYPED_CREDENTIALS = 50
     #: Command text plus stored output one session may hold. The count cap
     #: alone did not bound memory: a command line may be 256 KiB, so two
     #: thousand of them was half a gigabyte in one session, and the output of
@@ -107,7 +113,8 @@ class SessionRecord:
     BACKEND_EVENT_TYPES = frozenset({
         "file_download", "payload_execution", "http_diversion",
         "ai_canary_triggered", "honeytoken_used", "connection_refused",
-        "direct_tcpip",
+        "direct_tcpip", "outbound_connection_attempt", "credential_entered",
+        "returning_visitor", "unfinished_line",
     })
     #: Keys ``fingerprints`` may carry to the backend.
     FINGERPRINT_KEYS = (
@@ -162,6 +169,7 @@ class SessionRecord:
                 }
                 for a in self.authentication_attempts[: self.MAX_CREDENTIALS]
             ],
+            "typed_credentials": self.typed_credentials[: self.MAX_TYPED_CREDENTIALS],
             "keystroke_count": max(self.keystroke_total, len(self.keystrokes)),
             "flow": self.flow.summary() if self.flow else None,
             # Retrieval and execution events — where a dropper's C2 URL is —
@@ -195,6 +203,9 @@ class SessionRecord:
             payload["fingerprints"] = fingerprints
         if self.threat_profile:
             payload["threat_profile"] = self.threat_profile
+        left_out = len(self.commands) - self.MAX_TRANSCRIPT_ENTRIES
+        if left_out > 0:
+            payload["truncated"] = {**self.truncated, "entries": left_out}
         return payload
 
     def _count_drop(self, kind: str, amount: int = 1) -> None:
@@ -290,6 +301,7 @@ class SessionRecord:
             "flow": self.flow.summary() if self.flow else None,
             "keystrokes": self.keystrokes,
             "authentication_attempts": self.authentication_attempts,
+            "typed_credentials": self.typed_credentials,
             "metadata": self.metadata,
             "threat_profile": self.threat_profile,
             "anomaly_score": self.anomaly_score,
@@ -297,6 +309,33 @@ class SessionRecord:
             "dropped_uploads": self.dropped_uploads,
             "truncated": self.truncated,
         }
+
+
+#: A byte that is no UTF-8, as ``surrogateescape`` reads it.
+_BYTE = re.compile("[\udc80-\udcff]")
+
+
+def _as_json(payload: dict) -> bytes:
+    """The payload as it is sent.
+
+    Bytes that are no UTF-8 travel through the engine as halves of surrogate
+    pairs, which JSON for the network cannot hold: they are written ``\\xff``,
+    so what the visitor sent can still be read off.
+    """
+    text = json.dumps(payload)
+    if "\\ud" in text:
+        text = json.dumps(_readable(payload))
+    return text.encode("ascii")
+
+
+def _readable(value: Any) -> Any:
+    if isinstance(value, str):
+        return _BYTE.sub(lambda half: f"\\x{ord(half.group()) - 0xDC00:02x}", value).encode("utf-8", "backslashreplace").decode("utf-8")
+    if isinstance(value, dict):
+        return {_readable(key): _readable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_readable(item) for item in value]
+    return value
 
 
 def _store_upload(content: bytes) -> tuple[str, str]:
@@ -311,7 +350,31 @@ def _store_upload(content: bytes) -> tuple[str, str]:
     if not os.path.exists(file_path):
         with open(file_path, "wb") as handle:
             handle.write(content)
+        _make_room(len(content))
     return file_hash, file_path
+
+
+#: Bytes stored since the size of the upload directory was last looked at.
+_unchecked = 0
+
+
+def _make_room(stored: int) -> None:
+    """Keep the directory within its limit between two retention passes."""
+    global _unchecked
+    _unchecked += stored
+    if config.upload_max_bytes > 0 and _unchecked >= config.upload_max_bytes // 16:
+        _unchecked = 0
+        prune_to_size(config.file_capture_dir, config.upload_max_bytes)
+
+
+def _prune() -> None:
+    """One retention pass: by age, then by size."""
+    prune_captures(config.session_capture_dir, config.file_capture_dir,
+                   config.capture_retention_days, config.upload_retention_days)
+    if config.capture_max_bytes > 0:
+        prune_to_size(config.session_capture_dir, config.capture_max_bytes, only=is_session_capture)
+    if config.upload_max_bytes > 0:
+        prune_to_size(config.file_capture_dir, config.upload_max_bytes)
 
 
 def _read_capture(path: Optional[str], sha256: str) -> Optional[bytes]:
@@ -333,6 +396,12 @@ class SessionManager:
     MAX_UPLOAD_BYTES = 16 * 1024 * 1024
     #: Files one session may deposit. Droppers write a handful.
     MAX_UPLOADS_PER_SESSION = 64
+    #: And as many again that begin like something that can be run, so that
+    #: a session cannot crowd its payload out with files of nothing.
+    MAX_PROGRAMS_PER_SESSION = 64
+    #: And how much they may come to. An echoloader's binary is a few hundred
+    #: kilobytes; a miner with everything it needs, some ten megabytes.
+    MAX_UPLOADED_PER_SESSION = 64 * 1024 * 1024
     #: Finished sessions are retained only for the status endpoint.
     MAX_RETAINED_SESSIONS = 1000
 
@@ -341,6 +410,12 @@ class SessionManager:
     #: Deliveries in flight at once. A burst of sessions used to open one
     #: client each and hit the backend all together.
     INGEST_CONCURRENCY = 8
+    #: Payloads built at once, and how much of what is waiting for its first
+    #: delivery is kept in memory. A payload carries its uploads, some thirty
+    #: megabytes at most; while the backend hangs, sessions keep ending, and
+    #: every one of them is on disk already.
+    BUILD_CONCURRENCY = 2
+    MAX_HELD_BYTES = 48 * 1024 * 1024
     SPOOL_RETRY_INTERVAL = 30
     SPOOL_RETRY_MAX_INTERVAL = 300
     SPOOL_BATCH = 20
@@ -366,6 +441,9 @@ class SessionManager:
         self._service_tasks: list[asyncio.Task] = []
         self._client: Optional[httpx.AsyncClient] = None
         self._ingest_sem: Optional[asyncio.Semaphore] = None
+        self._build_sem: Optional[asyncio.Semaphore] = None
+        #: Bytes of payload held for a first delivery.
+        self._held = 0
         self._spool: Optional[Spool] = None
         #: Consecutive heartbeat and registration failures, so a long outage
         #: logs once rather than every tick.
@@ -556,8 +634,12 @@ class SessionManager:
         refusal = None
         if len(content) > self.MAX_UPLOAD_BYTES:
             refusal = "oversize"
-        elif len(session.files_uploaded) >= self.MAX_UPLOADS_PER_SESSION:
+        elif len(session.files_uploaded) >= self.MAX_UPLOADS_PER_SESSION + (
+            self.MAX_PROGRAMS_PER_SESSION if looks_runnable(content) else 0
+        ):
             refusal = "over_count"
+        elif sum(held["size"] for held in session.files_uploaded) + len(content) > self.MAX_UPLOADED_PER_SESSION:
+            refusal = "over_volume"
         if refusal:
             # Refused, but not silently: these used to leave one log line and
             # no trace in the session. The digest and size are kept, and the
@@ -656,13 +738,22 @@ class SessionManager:
     MAX_KEYSTROKES = 20_000
 
     async def record_keystroke(self, session_id: str, keystroke: str):
+        await self.record_keystrokes(session_id, keystroke)
+
+    async def record_keystrokes(self, session_id: str, text: str) -> None:
+        """Every character of ``text``, typed at the same moment.
+
+        One call for what arrived together: a call for each character made a
+        client that sent megabytes without a newline everybody's problem.
+        """
         session = await self.get_session(session_id)
-        if session:
-            session.keystroke_total += 1
-            if len(session.keystrokes) < self.MAX_KEYSTROKES:
-                session.keystrokes.append(
-                    {"timestamp": time.time(), "key": keystroke}
-                )
+        if not session:
+            return
+        session.keystroke_total += len(text)
+        room = self.MAX_KEYSTROKES - len(session.keystrokes)
+        if room > 0:
+            now = time.time()
+            session.keystrokes.extend({"timestamp": now, "key": key} for key in text[:room])
 
     async def record_auth_attempt(
         self, session_id: str, username: str, password: str, success: bool
@@ -687,6 +778,26 @@ class SessionManager:
                 }
             )
             await self._check_honeytoken(session, username or "", password or "")
+
+    async def record_typed_credential(self, session_id: str, program: str, username: str, password: str, target: str = "") -> None:
+        """Keep a password typed into a program inside the shell.
+
+        The event says that it happened and to whom it was meant, never the
+        password: events are stored readable, and credentials are not.
+        """
+        session = await self.get_session(session_id)
+        if not session:
+            return
+        limit = 128
+        username, password, target = (username or "")[:limit], (password or "")[:limit], (target or "")[:253]
+        if len(session.typed_credentials) < session.MAX_TYPED_CREDENTIALS:
+            session.typed_credentials.append({
+                "timestamp": time.time(), "program": program[:32], "username": username, "password": password, "target": target})
+        else:
+            session._count_drop("typed_credentials")
+        await self.record_network_event(session_id, "credential_entered", {
+            "program": program[:32], "account": username, "target": target})
+        await self._check_honeytoken(session, username, password)
 
     async def _check_honeytoken(self, session: SessionRecord, username: str, password: str) -> None:
         """Raise ``honeytoken_used`` when a login presents a planted secret.
@@ -750,30 +861,52 @@ class SessionManager:
         spooling.add_done_callback(self._spooling.discard)
         # Shielded: shutdown cancels the delivery, never the write that makes
         # the delivery repeatable.
-        payload, path = await asyncio.shield(spooling)
+        payload, path, size = await asyncio.shield(spooling)
         if payload is None:
             return
-        await self._deliver(session.session_id, payload, path)
+        try:
+            await self._deliver(session.session_id, payload, path)
+        finally:
+            self._held -= size
 
-    async def _write_ahead(self, session: SessionRecord) -> tuple[Optional[dict], Optional[str]]:
-        """Build a session's payload and put it on disk before any POST."""
+    async def _write_ahead(self, session: SessionRecord) -> tuple[Optional[dict], Optional[str], int]:
+        """Build a session's payload and put it on disk before any POST.
+
+        Returns the payload, where it lies and how much memory it was counted
+        for; no payload when there is nothing for this delivery to do.
+        """
+        if self._build_sem is None:
+            self._build_sem = asyncio.Semaphore(self.BUILD_CONCURRENCY)
+        async with self._build_sem:
+            return await self._build_and_spool(session)
+
+    async def _build_and_spool(self, session: SessionRecord) -> tuple[Optional[dict], Optional[str], int]:
         try:
             # Reading uploads back and base64-encoding up to 24 MiB is CPU
             # work; it runs off the loop.
             payload = await asyncio.to_thread(session.to_backend_payload, self._node_id)
         except Exception as exc:
             logger.error("Could not build payload for session %s: %s", session.session_id, exc)
-            return None, None
+            return None, None, 0
+        size = 0
         try:
             path = await asyncio.to_thread(self.spool.put, session.session_id, payload)
+            size = await asyncio.to_thread(os.path.getsize, path) if path is not None else 0
         except Exception as exc:
             logger.error("Could not spool session %s: %s", session.session_id, exc)
             path = None
         if path is not None:
+            if self._held and self._held + size > self.MAX_HELD_BYTES:
+                # Enough is waiting already. The retry loop reads this one
+                # back from the disk when its turn comes.
+                self.ingest_stats["spooled"] += 1
+                logger.info("Session %s left in the spool: %d bytes are waiting for the backend", session.session_id, self._held)
+                return None, path, 0
             # Claimed before the retry loop can see it, so the two do not
             # both send it.
             self._in_flight.add(path)
-        return payload, path
+        self._held += size
+        return payload, path, size
 
     async def _deliver(self, session_id: str, payload: dict, path: Optional[str]) -> None:
         """First delivery attempt for a payload already in the spool."""
@@ -831,7 +964,8 @@ class SessionManager:
         try:
             response = await self._http().post(
                 f"{config.backend_api_url}/sessions/ingest-internal",
-                json=payload,
+                content=await asyncio.to_thread(_as_json, payload),
+                headers={"Content-Type": "application/json"},
                 params={"node_id": self._node_id},
                 timeout=self.INGEST_TIMEOUT,
             )
@@ -970,13 +1104,7 @@ class SessionManager:
     async def _retention_loop(self) -> None:
         while True:
             try:
-                await asyncio.to_thread(
-                    prune_captures,
-                    config.session_capture_dir,
-                    config.file_capture_dir,
-                    config.capture_retention_days,
-                    config.upload_retention_days,
-                )
+                await asyncio.to_thread(_prune)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

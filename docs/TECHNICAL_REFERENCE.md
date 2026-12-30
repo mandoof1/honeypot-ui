@@ -12,7 +12,7 @@
 │  Honeypot Engine  (honeypot/)                │
 │  · protocol emulators + session capture      │
 │  · socket-level flow meter (classifier input)│
-│  · anti-fingerprinting banner rotation       │
+│  · one consistent host identity per node     │
 │  · per-IP rate limiting                      │
 │  · control API (token-authenticated)         │
 └───────────────┬──────────────────────────────┘
@@ -71,7 +71,7 @@ Each ingested session runs through, in order:
 | Command NLP | Regex tool + intent signatures, optional spaCy NER | tool names, intents, extracted IPs/URLs |
 | Anomaly detection | Isolation Forest over 11 behavioural features. **A synthetic bootstrap** until it is fitted on captured sessions | anomaly score, outlier flag |
 | Attacker profiling | Weighted indicator scorecard | automated bot / script kiddie / skilled / APT |
-| Behavioural clustering | Mini-batch k-means over 10 behavioural features. Needs 50 or more captured sessions; **never yet fitted on the deployment** | cluster id, centroid distance, outlier flag |
+| Behavioural clustering | Mini-batch k-means over 12 behavioural features and the 11 ATT&CK tactics the rules found. Needs 50 or more captured sessions; **never yet fitted on the deployment** | cluster id, centroid distance, outlier flag |
 | ATT&CK mapping | Tool + intent → technique lookup | tactic IDs and technique objects |
 | Severity | Composite score over the above, then matched against the configured alert thresholds | low / medium / high / critical, and whether to alert |
 
@@ -176,6 +176,67 @@ controlled test traffic, so:
 The classifier's metrics are empirical on its dataset. Everything the API
 returns about attacks is structural until a node runs exposed.
 
+**The shell is an imitation, and a patient visitor can tell.** Nothing a
+visitor sends is executed and nothing is fetched, which sets its limits:
+
+- A downloaded or uploaded program is accepted and said to have run, but does
+  nothing.
+- A file "downloaded" is made up. Its content fits its name (a program for the
+  processor the name says, an archive that opens, a script that does nothing)
+  and `ls`, `file`, `md5sum` and `tar` agree on it, but a visitor who knows
+  the real file sees that it is another one.
+- `perl` and `python` one-liners are answered by small interpreters written
+  for this purpose. They know the common modules and give up on the rest:
+  Perl has no formats, and Python no third-party packages. A program that
+  needs something of the host stops, and is run again from the start with a
+  journal of all it was told before; past 256 such requests it is ended. A
+  watchdog ends it for time, or for more than 96 MiB of growth.
+- Nothing can be traced (`strace`, `ltrace`), and no kernel module a visitor
+  brings can be loaded. The host's settings give the reason, which a visitor
+  may find convenient.
+- Connections out fail, except to about thirty well-known addresses on their
+  usual ports, which take the connection and say nothing.
+- A program that is installed but not imitated accepts valid arguments
+  silently. Its usage texts and its errors for unknown options are real.
+- Work per command line is capped (steps, output, nesting and memory), so an
+  endless loop ends as if its session had been cut off.
+- What a visitor changed is there when the same address comes back, for a week
+  and only in memory: a restart of the engine gives everybody a fresh machine,
+  and so does another address. Connections open at the same time from one
+  address are on one machine, whichever protocol they use: a file uploaded
+  over FTP is in `/srv/ftp`, a page written to the web root is what the web
+  server sends that address, and its requests are in `access.log`.
+- A script in the web root is not run. The web server of this host has no
+  PHP module set up for that directory, so a planted `shell.php` comes back
+  as its own source, as it would there. `php` on the command line, on hosts
+  that have it, is a small interpreter without classes, `preg_*` or `curl_*`.
+- The MySQL server is a small one, on SQLite in memory: queries, users,
+  dumps and changes work, stored procedures and most of the server's
+  administration do not. The people in its tables are made up. A visitor can
+  store 2 MiB in it, all visitors together 32 MiB; past that the table is
+  full.
+- On the server deployment the shell and the website are two engines that
+  share changes below `/var/www` and the lines of `access.log`. Nothing else
+  of a visitor's machine reaches the other engine.
+- Accounts such as `admin`, `pi` or `oracle` exist only on the machine of the
+  visitor who logged in with that name. A visitor who gets in with two names
+  finds both.
+- Of the sites outside, about thirty well-known names have an address and an
+  answer they really had. Any other address answers as a server nobody has
+  set up or as a small site of that name.
+- Scheduled jobs run when the visitor next does something, not on the minute,
+  and only those due in the last five minutes.
+- `apt install` always finds the package lock held. Pretending to install
+  would leave a program that does nothing.
+- Smaller known differences: `echo -e` with an escape inside `sh` behaves as
+  bash's does, where dash prints the `-e`, so that a loader written for
+  BusyBox leaves its bytes behind; `a[1 2]=x` gives no arithmetic error;
+  `tail -f FILE | grep X` returns at once; a few BusyBox applets (`top`,
+  `httpd`, `ed`, `ipcalc`, `traceroute`) answer only in part.
+
+[How often it matters](evaluation/real-attacks/README.md) has been measured
+against real attackers' command lines.
+
 **Payload analysis is static and heuristic, not a sandbox and not antivirus.**
 It reads a file's bytes and reports what they show; it never runs the sample,
 so it sees nothing that only happens at runtime (a packer that unpacks in
@@ -217,10 +278,10 @@ perfectly is the deliberate trade. The disguise is still only transport-deep:
 timing, error-message wording and edge-case command behaviour remain
 fingerprintable.
 
-**The emulated shell has a small, bounded filesystem.** `cd` moves, downloads
-land where they were asked to land, and `chmod +x` then `./payload` behaves —
-enough for a dropper to run its chain to the end. It is not a real filesystem,
-and an attacker who explores beyond the emulated commands will notice.
+**The disk is a list of names, not a disk.** Nearly all of its
+14,000 files have the names, sizes and dates of the real release, and most of `/etc` has the real text. The
+content of a program or a library is filler with the right header: a visitor
+who hashes `/bin/ls` and compares it with the package sees that.
 
 ---
 
@@ -374,10 +435,13 @@ honeypot/         standalone capture engine (minimal dependencies)
   emulators/      SSH (real transport), Telnet, FTP, HTTP/HTTPS
   capture/        shell-write interpreter, SFTP/SCP endpoint, HTTP upload parsing,
                   socket-level flow meter
-  core/           config, session manager, response modes, control API, TLS
+  core/           config, session manager, response modes, control API, TLS, and the
+                  emulated Ubuntu 20.04: shell parser and executor, filesystem,
+                  accounts, services, processes, downloads, editors, terminal
+  core/recorded/  what a stock Ubuntu 20.04 says about itself
   security/       rate limiting, diversion to a decoy site, isolation verification
                   (it checks containment; the host firewall enforces it)
-  adaptive/       banner rotation, actor profiling
+  adaptive/       SSH and SFTP dialects, actor profiling
 src/              React dashboard
 deploy/server/    the whole stack on one machine: install, egress firewall, backups,
                   host heartbeat, training, controlled and load tests
@@ -387,6 +451,7 @@ deploy/legacy/    the old Render and Vercel files, unmaintained
 docs/             threat model, data handling, exposure runbook, evaluation
                   plan, configuration reference
 docs/evaluation/  measurements so far, with the raw JSON
+tools/real_attacks/  holds the shell to a real Ubuntu 20.04 and to real attacks
 scripts/          lock files, image pinning, address-plan check, route table
 ```
 

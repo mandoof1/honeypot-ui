@@ -1,0 +1,60 @@
+cd /tmp; sh -c 'help'; echo $?
+cd /tmp; sh -c 'let 1x; echo $?; let; echo $?; type ls sh if nope; [[ a = a ]] && echo yes; [[ abc =~ b ]]; echo $?; [[ a = a && b = b ]]; echo $?'; echo $?
+cd /tmp; sh -c 'a=(1 2); echo x'; echo $?
+cd /tmp; sh -c 'function f { echo x; }; f; echo '"\$'a\\tb'"'; x=ab; echo ${x/a/b}; x=aab; echo ${x//a/b} ${#x} ${x: -1}'; echo $?
+cd /tmp; sh -c 'unset 1x; echo a'; echo $?
+cd /tmp; sh -c 'readonly x=1; x=2; echo a'; echo $?
+cd /tmp; sh -c 'shift 3; echo $?; exit abc'; echo $?
+cd /tmp; sh -c 'cat <(echo hi)'; echo $?
+cd /tmp; sh -c 'export 1x=2; echo a'; echo $?
+cd /tmp; sh -c 'readonly 1x; echo a'; echo $?
+cd /tmp; sh -c 'jobs; bg; fg; echo a'; echo $?
+cd /tmp; sh -c 'set -o | head -3; set -q; echo a'; echo $?
+cd /tmp; sh -c 'local x=1; f() { local a=1; echo $a; return 5; }; f; echo $?; return 3; echo no'; echo $?
+cd /tmp; sh -c 'umask zz; umask 022; umask; wait 99999; echo $?; break; continue; echo a'; echo $?
+cd /tmp; sh -c 'test -f; echo $?; test a = ; echo $?; test ! ; echo $?; [ -z ]; echo $?; [ 1 -lt 2 -a 2 -gt 1 ]; echo $?'; echo $?
+cd /tmp; sh -c 'exec 9>/nope/x; echo here'; echo $?
+cd /tmp; sh -c 'exec nope; echo here'; echo $?
+cd /tmp; sh -c '> /nope/x; echo $?; echo x > /tmp; echo $?; cat < /nope; echo $?; echo a >&9; echo $?'; echo $?
+cd /tmp; sh -c 'eval "echo ("; echo here'; echo $?
+cd /tmp; sh -c 'printf; echo $?; printf "%d\n" abc; echo $?; printf "%s-%s\n" a b c; echo $?; printf "%z"; echo $?'; echo $?
+cd /tmp; sh -c 'read; echo $?; read 1x; echo $?; kill -9; echo $?; kill -FOO 1; echo $?; kill -0 1; echo $?; kill %1; echo $?'; echo $?
+cd /tmp; sh -c 'echo ${x:?gone}; echo here'; echo $?
+cd /tmp; sh -c 'echo ${x?}; echo here'; echo $?
+cd /tmp; sh -c 'set -u; echo $nope; echo here'; echo $?
+cd /tmp; sh -c 'x=5; echo $((x++)) $((x)); echo here'; echo $?
+cd /tmp; sh -c 'echo $((1+)); echo here'; echo $?
+cd /tmp; sh -c 'echo $((09)); echo here'; echo $?
+cd /tmp; sh -c '[ a b ]; echo $?; [ a b c ]; echo $?; test a b c d; echo $?; [ -f a b ]; echo $?; [ -eq 1 ]; echo $?; [ a -a ]; echo $?; [ 1 -eq ]; echo $?; [ "" -eq 1 ]; echo $?; [ ab == ab ]; echo $?'; echo $?
+cd /tmp; sh -c '. nope; echo here'; echo $?
+cd /tmp; sh -c '. /tmp; echo here'; echo $?
+cd /tmp; sh -c '.; echo here'; echo $?
+cd /tmp; sh -c 'eval; echo $?; eval "nope; false"; echo $?'; echo $?
+cd /tmp; sh -c 'type cd export f if ls /bin/ls; alias q=w; type q; f() { :; }; type f; type; echo $?; command -v if; command -v nope; echo $?; command -V nope; echo $?'; echo $?
+cd /tmp; sh -c 'while :; do break 2; done; echo $?; for i in 1 2 3; do continue; done; echo $i; f() { return; }; false; f; echo $?'; echo $?
+cd /tmp; sh -c 'set a b c; echo $# $1; shift; echo $1; set --; echo $#; set -- -x; echo $1; set -e; false; echo here'; echo $?
+cd /tmp; sh -c 'set -x; echo a "b c"; x=1; for i in 1; do :; done'; echo $?
+cd /tmp; sh -c 'x="a b"; echo ${#x} ${x%b} ${x#a} ${y:-d} ${y:=e} ${y:+f}; echo $y; echo ${x:0:1}'; echo $?
+cd /tmp; sh -c 'x=(1 2)'; echo $?
+cd /tmp; sh -c 'for ((i=0;i<2;i++)); do echo $i; done'; echo $?
+cd /tmp; sh -c 'case x in x|y) echo m;& z) echo n;; esac'; echo $?
+cd /tmp; sh -c 'echo a |& cat'; echo $?
+cd /tmp; sh -c 'if [ 1 = 1 ]; then echo y; fi; until true; do :; done; { echo g; }; (echo s; exit 3); echo $?; ! true; echo $?'; echo $?
+cd /tmp; sh -c 'a+=b; echo $?; echo $a; x=1 y=2; echo $x$y; 1a=2; echo $?'; echo $?
+cd /tmp; sh -c 'kill; echo $?; kill abc; echo $?; kill 99999; echo $?; kill -s FOO 1; echo $?; kill -l | head -3; kill -l 99; echo $?; kill -l FOO; echo $?'; echo $?
+cd /tmp; sh -c 'sleep 0 & wait; echo $?; wait %1; echo $?; sleep 9 & kill $!; wait $!; echo $?'; echo $?
+cd /tmp; sh -c 'exit 256; echo no'; echo $?
+cd /tmp; sh -c 'local y=1; echo here'; echo $?
+cd /tmp; sh -c 'echo "a'; echo $?
+cd /tmp; sh -c 'echo `a'; echo $?
+cd /tmp; sh -c 'fi'; echo $?
+cd /tmp; sh -c 'if true; then'; echo $?
+cd /tmp; sh -c 'echo a;; echo b'; echo $?
+cd /tmp; sh -c 'echo a & & echo b'; echo $?
+cd /tmp; sh -c '| cat'; echo $?
+cd /tmp; sh -c 'for 1x in a; do :; done'; echo $?
+cd /tmp; sh -c 'f-g() { echo x; }; f-g'; echo $?
+cd /tmp; sh -c '{ echo a'; echo $?
+cd /tmp; sh -c 'echo ${'; echo $?
+cd /tmp; sh -c 'cat <'; echo $?
+cd /tmp; sh -c 'echo $(echo a'; echo $?

@@ -8,6 +8,10 @@ import { clean, cleanLine } from '../lib/text'
 import ConfirmDialog from './ConfirmDialog'
 import CopyButton from './CopyButton'
 
+/** Files of an archive that are rendered, and how deep archives in archives go. */
+const INSIDE_CAP = 60
+const INSIDE_DEPTH = 6
+
 /** Indicator rows rendered per group before the reader asks for the rest. */
 const INDICATOR_CAP = 50
 
@@ -149,6 +153,47 @@ function Sections({ sections }) {
           ))}
         </tbody>
       </table>
+    </div>
+  )
+}
+
+/** What each file of an archive is, and what it can do; again for archives in it. */
+function Inside({ archive, depth = 0 }) {
+  const files = archive.extracted || []
+  const missed = (archive.not_extracted || 0) + (archive.not_analysed || 0) + Math.max(0, files.length - INSIDE_CAP)
+  if (depth > INSIDE_DEPTH || (!files.length && !missed)) return null
+  return (
+    <div className={depth ? 'mt-1.5 border-l border-line pl-3' : 'mt-3'} data-testid="archive-inside">
+      {depth === 0 && files.length > 0 && <p className="eyebrow mb-1 text-paper-3">Analysed files</p>}
+      <ul className="space-y-2">
+        {files.slice(0, INSIDE_CAP).map((file, i) => (
+          <li key={i} className="text-[12px]">
+            <p className="flex flex-wrap items-baseline gap-x-2">
+              <span className="readout min-w-0 break-all text-paper">{cleanLine(file.name) || '(unnamed)'}</span>
+              <span className="text-paper-3">{clean(file.file_type?.label || file.file_type?.kind || 'unknown type')}</span>
+              {(file.family?.family || file.inferred_kind) && (
+                <span className="tag" style={{ color: 'var(--color-s3)' }} title="A heuristic match, not a verdict">
+                  {clean(file.family?.family || String(file.inferred_kind?.kind || file.inferred_kind))}
+                </span>
+              )}
+            </p>
+            {file.hashes?.sha256 && <Hash label="SHA-256" value={file.hashes.sha256} />}
+            <Techniques items={[...(file.script?.behaviours || []), ...(file.pe?.capabilities || [])].slice(0, 12)} />
+            {file.elf && !file.elf.error && (
+              <p className="text-paper-3">
+                {cleanLine([file.elf.architecture, file.elf.linking, ...(file.elf.capabilities || [])].filter(Boolean).join(' · '))}
+              </p>
+            )}
+            {file.error && <p className="text-paper-3">Not analysed: {clean(file.error)}</p>}
+            {file.archive && <Inside archive={file.archive} depth={depth + 1} />}
+          </li>
+        ))}
+      </ul>
+      {missed > 0 && (
+        <p className="mt-1.5 text-[12px] text-paper-3">
+          {missed.toLocaleString()} more file{missed === 1 ? ' was' : 's were'} not looked into.
+        </p>
+      )}
     </div>
   )
 }
@@ -394,6 +439,10 @@ export default function PayloadDetail({ detail, canDownload, onClose }) {
               </li>
             ))}
           </ul>
+          {(archive.member_count || archive.members?.length || 0) > 30 && (
+            <p className="mt-1 text-[12px] text-paper-3">The first 30 are listed.</p>
+          )}
+          <Inside archive={archive} />
         </Block>
       )}
 

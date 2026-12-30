@@ -8,7 +8,9 @@ from typing import Optional
 from honeypot import ENGINE_VERSION
 from honeypot.core.config import DEFAULT_INGEST_TOKEN, config
 from honeypot.core.session import session_manager
+from honeypot.core import old_logs, twin
 from honeypot.core.modes import mode_handler
+from honeypot.core.vfs import get_vfs
 from honeypot.emulators.ssh import SSHHoneypot
 from honeypot.emulators.ftp import FTPHoneypot
 from honeypot.emulators.telnet import TelnetHoneypot
@@ -81,6 +83,11 @@ class HoneypotService:
         await self._check_isolation(startup=True)
 
         await rate_limiter.start()
+        # Some fourteen thousand files and a month of old logs take most of a
+        # second to set up, which the first visitor's command would otherwise
+        # make everybody wait for.
+        await asyncio.to_thread(lambda: old_logs.old(get_vfs().identity))
+        twin.begin()
 
         if config.enable_anti_fingerprinting:
             await fingerprint_engine.start_rotation()

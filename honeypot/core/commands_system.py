@@ -15,27 +15,24 @@ from __future__ import annotations
 
 import posixpath
 import random
-from datetime import datetime, timezone
+import re
+import time
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from honeypot.core import dropper, hostfacts
+from honeypot.core import bootlog, dropper, hostfacts, jobs, kernel_modules, procfs, ps
 from honeypot.core.hostfacts import Process
+from honeypot.core.program_texts import package_names, packages_with
+from honeypot.core.commands_inspect import moment_of
+from honeypot.core.shell_state import OWN_OUTPUT
+from honeypot.core.shell_state import resolve_path
+from honeypot.core.streams import err
 
 _SERVICES = {21: "ftp", 22: "ssh", 23: "telnet", 53: "domain", 68: "bootpc",
              80: "http", 443: "https", 3306: "mysql"}
 
 #: Units ``systemctl status`` knows, by the name an operator would type.
-_UNITS = {
-    "ssh": ("ssh.service", "OpenBSD Secure Shell server", "sshd"),
-    "sshd": ("ssh.service", "OpenBSD Secure Shell server", "sshd"),
-    "cron": ("cron.service", "Regular background program processing daemon", "cron"),
-    "rsyslog": ("rsyslog.service", "System Logging Service", "rsyslogd"),
-    "mysql": ("mysql.service", "MySQL Community Server", "mysqld"),
-    "nginx": ("nginx.service", "A high performance web server and a reverse proxy server", "nginx"),
-    "apache2": ("apache2.service", "The Apache HTTP Server", "apache2"),
-    "vsftpd": ("vsftpd.service", "vsftpd FTP server", "vsftpd"),
-    "proftpd": ("proftpd.service", "ProFTPD FTP Server", "proftpd"),
-}
 
 
 def table(rows: list[list[str]], left: tuple[int, ...] = (0,)) -> str:
@@ -56,6 +53,107 @@ def table(rows: list[list[str]], left: tuple[int, ...] = (0,)) -> str:
     return "\n".join(lines) + "\n"
 
 
+_SIGNALS = dict(enumerate(
+    "HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM TERM STKFLT CHLD CONT STOP TSTP TTIN TTOU URG "
+    "XCPU XFSZ VTALRM PROF WINCH IO PWR SYS".split(), start=1))
+_SIGNALS.update({34: "RTMIN", **{34 + n: f"RTMIN+{n}" for n in range(1, 16)},
+                 **{64 - n: f"RTMAX-{n}" for n in range(14, 0, -1)}, 64: "RTMAX"})
+
+
+def _date_text(moment: datetime, wanted: str) -> str:
+    """``wanted`` filled in as ``date`` does it, unknown letters kept."""
+    def field(match: re.Match) -> str:
+        pad, width, letter = match.groups()
+        offset = moment.strftime("%z")
+        if letter == "s":
+            text = str(int(moment.timestamp()))
+        elif letter == "N":
+            text = f"{moment.microsecond:06d}{(moment.microsecond * 7) % 1000:03d}"[:int(width) if width else 9]
+            return text
+        elif letter == ":z":
+            text = offset[:3] + ":" + offset[3:]
+        elif letter == "%":
+            text = "%"
+        elif letter == "P":
+            text = moment.strftime("%p").lower()
+        elif letter in "aAbBcCdDeFgGhHIjklmMnpqrRStTuUVwWxXyYzZ":
+            text = str((moment.month + 2) // 3) if letter == "q" else moment.strftime("%" + letter)
+        else:
+            return match.group()
+        if pad == "-":
+            return text.lstrip("0 ") or "0"
+        if pad == "^":
+            return text.upper()
+        if pad == "_":
+            return re.sub("^0(?=.)", " ", text)
+        return text.zfill(int(width)) if width else text
+
+    return re.sub(r"%([-_0^#]?)(\d{0,2})(:z|.)", field, wanted, flags=re.S)
+
+
+_TABLE_FIELDS = (("minute", 0, 59), ("hour", 0, 23), ("day-of-month", 1, 31), ("month", 1, 12), ("day-of-week", 0, 7))
+_TABLE_NAMES = set("jan feb mar apr may jun jul aug sep oct nov dec sun mon tue wed thu fri sat".split())
+
+
+def _bad_table(text: str) -> Optional[tuple[int, str]]:
+    """The first mistake in a crontab: (line, what is wrong), as cron counts."""
+    for number, row in enumerate(text.split("\n")[:2000]):
+        row = row.strip()
+        if not row or row.startswith("#") or re.match(r"[A-Za-z_]\w*\s*=", row):
+            continue
+        if row.startswith("@"):
+            if row.split()[0] not in ("@reboot", "@yearly", "@annually", "@monthly", "@weekly", "@daily", "@midnight", "@hourly"):
+                return number, "time specifier"
+            continue
+        fields = row.split(None, 5)
+        for (name, least, most), field in zip(_TABLE_FIELDS, fields + [""] * 5):
+            for part in field.split(","):
+                match = re.fullmatch(r"(\*|\d{1,2}|[A-Za-z]{3})(?:-(\d{1,2}|[A-Za-z]{3}))?(?:/\d{1,3})?", part)
+                if match is None or any(
+                    (int(g) < least or int(g) > most) if g.isdecimal() else g != "*" and g.lower() not in _TABLE_NAMES
+                    for g in match.groups() if g
+                ):
+                    # Counted after the newline, once that has been read.
+                    return number + (field == fields[-1] if fields else 0), name
+    return None
+
+
+def signal_number(name: str) -> Optional[int]:
+    """``9``, ``KILL``, ``SIGKILL`` or ``kill`` as a number."""
+    if name.isdecimal():
+        return int(name) if len(name) < 3 and (int(name) in _SIGNALS or int(name) == 0) else None
+    wanted = name.upper().removeprefix("SIG")
+    return next((number for number, known in _SIGNALS.items() if known == wanted), 0 if wanted == "EXIT" else None)
+
+
+def signal_name(number: int) -> Optional[str]:
+    return _SIGNALS.get(number)
+
+
+def _mount_options(asked: list[str], kind: str, memory: int) -> str:
+    """The options of a new mount in the kernel's order and units."""
+    access = "ro" if "ro" in asked else "rw"
+    flags = [name for name in ("nosuid", "nodev", "noexec", "noatime", "nodiratime") if name in asked]
+    if "noatime" not in asked:
+        flags.append("relatime")
+    own = []
+    for option in asked if kind in ("tmpfs", "ramfs") else ():
+        size = re.fullmatch(r"size=(\d{1,12})([kKmMgG%]?)", option)
+        if size:
+            number = int(size.group(1))
+            unit = size.group(2).lower()
+            own.append(f"size={memory * number // 100 if unit == '%' else number * {'': 1, 'k': 1024, 'm': 1 << 20, 'g': 1 << 30}[unit] // 1024}k")
+        elif re.fullmatch(r"(mode|uid|gid|nr_inodes)=\w{1,16}", option):
+            own.append(option)
+    return ",".join([access, *flags, *own])
+
+
+_CRONTAB_MARK = "# DO NOT EDIT THIS FILE - edit the master and reinstall.\n"
+
+
+_DMESG_WORDS = frozenset("--ctime --clear --read-clear --notime --decode --human --kernel --userspace --nopager --reltime --force-prefix --color --raw --follow "
+                         "--syslog --show-delta --console-off --console-on".split())
+
 class SystemCommands:
     """Mixin: identity, process and network commands."""
 
@@ -66,6 +164,11 @@ class SystemCommands:
         if not args or args == ["-s"]:
             return "Linux\n", 0
         flags = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
+        wrong = next((c for c in flags if c not in "asnrvmpio"), None)
+        extra = next((a for a in args if not a.startswith("-")), None)
+        if wrong or extra:
+            what = f"invalid option -- '{wrong}'" if wrong else f"extra operand ‘{extra}’"
+            return err(f"uname: {what}\nTry 'uname --help' for more information.\n"), 1
         if "a" in flags or "--all" in args:
             return i.uname_a + "\n", 0
         parts = []
@@ -82,34 +185,6 @@ class SystemCommands:
         if "o" in flags:
             parts.append("GNU/Linux")
         return (" ".join(parts) if parts else "Linux") + "\n", 0
-
-    def _cmd_hostname(self, args, shell, username, is_root):
-        if args and args[0] in ("-f", "--fqdn"):
-            return self.identity.fqdn + "\n", 0
-        if args and args[0] in ("-I", "--all-ip-addresses", "-i"):
-            return self.identity.ip + (" \n" if args[0] != "-i" else "\n"), 0
-        if args and args[0] in ("-d", "--domain"):
-            return self.identity.domain + "\n", 0
-        if args and not args[0].startswith("-"):
-            if not is_root:
-                return "hostname: you must be root to change the host name\n", 1
-            return "", 0
-        return self.identity.hostname + "\n", 0
-
-    def _cmd_hostnamectl(self, args, shell, username, is_root):
-        i = self.identity
-        _product, _vendor, hypervisor = hostfacts.platform_facts(i)
-        return (
-            f"   Static hostname: {i.hostname}\n"
-            "         Icon name: computer-vm\n"
-            "           Chassis: vm\n"
-            f"        Machine ID: {i.machine_id}\n"
-            f"           Boot ID: {hostfacts.seeded_uuid(i, f'boot-id:{int(i.boot_time)}').replace('-', '')}\n"
-            f"    Virtualization: {hypervisor.lower()}\n"
-            f"  Operating System: Ubuntu {i.os_version} LTS\n"
-            f"            Kernel: Linux {i.kernel}\n"
-            "      Architecture: x86-64\n"
-        ), 0
 
     def _cmd_arch(self, args, shell, username, is_root):
         return self.identity.arch + "\n", 0
@@ -132,7 +207,7 @@ class SystemCommands:
         ]
         wanted = [f for f in fields if f[0] in flags or "a" in flags or "all" in flags]
         if not wanted:
-            return "No LSB modules are available.\n", 0
+            return err("No LSB modules are available.\n"), 0
         head = "No LSB modules are available.\n" if "a" in flags and not short else ""
         return head + "".join((value if short else f"{label}:\t{value}") + "\n" for _f, label, value in wanted), 0
 
@@ -162,7 +237,8 @@ class SystemCommands:
                 elif "g" in flags or "gibi" in flags:
                     divisor = 1024 * 1024
                 convert = lambda kb: str(kb // divisor)  # noqa: E731
-        memory = [m.total, m.used, m.free, m.shared, m.buff_cache, m.available]
+        held = hostfacts.held_by_huge_pages(m, procfs.huge_pages(shell))
+        memory = [m.total, m.used + held, m.free - held, m.shared, m.buff_cache, max(0, m.available - held)]
         swap = [m.swap_total, m.swap_used, m.swap_total - m.swap_used]
         lines = [
             "              total        used        free      shared  buff/cache   available",
@@ -192,12 +268,18 @@ class SystemCommands:
             ("tmpfs", "tmpfs", 5120, 0, 5120, "/run/lock"),
             ("tmpfs", "tmpfs", i.mem_kb // 2, 0, i.mem_kb // 2, "/sys/fs/cgroup"),
         ]
+        for row in shell.machine.mounted:
+            source, target, kind, settings = row.split()[:4]
+            if kind == "tmpfs":
+                limit = re.search(r"size=(\d+)k", settings)
+                room = int(limit.group(1)) if limit else i.mem_kb // 2
+                filesystems.append((source, kind, room, 0, room, target))
         operands = [a for a in args if not a.startswith("-")]
         if operands:
             # Asked about a path: the filesystem that holds it.
             path = self._path(operands[0])
             if not self.fs.exists(path):
-                return f"df: {operands[0]}: No such file or directory\n", 1
+                return err(f"df: {operands[0]}: No such file or directory\n"), 1
             best = max((f for f in filesystems if path == f[5] or path.startswith(f[5].rstrip("/") + "/")),
                        key=lambda f: len(f[5]))
             filesystems = [best]
@@ -206,16 +288,29 @@ class SystemCommands:
             return (human_size(kb * 1024) if kb else "0") if human else str(kb)
 
         header = ["Filesystem"] + (["Type"] if "T" in flags else []) + (
+            ["Inodes", "IUsed", "IFree", "IUse%", "Mounted on"] if "i" in flags else
             ["Size", "Used", "Avail", "Use%", "Mounted on"] if human else
             ["1K-blocks", "Used", "Available", "Use%", "Mounted on"])
         rows = [header]
         for name, kind, total, used, available, mount in filesystems:
+            if "i" in flags:
+                # One inode to 16 kB on ext4, one to a page in memory.
+                total = total // 16 if kind == "ext4" else i.mem_kb // 8
+                used = used // 160 if kind == "ext4" else 1 + len(mount) * 31 % 700
+                available = total - used
+                cells = [f"{n // 1024}K" if human and n > 9999 else str(n) for n in (total, used, available)]
+            else:
+                cells = [size(total), size(used), size(available)]
             percent = f"{-(-used * 100 // (used + available)) if used else 0}%"
-            rows.append([name] + ([kind] if "T" in flags else []) + [size(total), size(used), size(available), percent, mount])
-        last = len(header) - 1
-        return table(rows, left=(0, 1, last) if "T" in flags else (0, last)), 0
+            rows.append([name] + ([kind] if "T" in flags else []) + [*cells, percent, mount])
+        least = [14] + ([4] if "T" in flags else []) + [5, 5, 5, 4, 0]
+        widths = [max(least[n], *(len(row[n]) for row in rows)) for n in range(len(header))]
+        left = {0, 1} if "T" in flags else {0}
+        return "".join(" ".join(
+            cell if n == len(row) - 1 else cell.ljust(widths[n]) if n in left else cell.rjust(widths[n])
+            for n, cell in enumerate(row)) + "\n" for row in rows), 0
 
-    def _uptime_line(self) -> str:
+    def _uptime_line(self, users: int = 1) -> str:
         secs = int(self.identity.uptime_seconds)
         days, rest = divmod(secs, 86400)
         hours, minutes = rest // 3600, (rest % 3600) // 60
@@ -226,125 +321,124 @@ class SystemCommands:
         else:
             up = f"{minutes} min"
         load = hostfacts.load_average(self.identity)
-        return (f" {self._now().strftime('%H:%M:%S')} up {up},  1 user,  "
+        return (f" {self._now().strftime('%H:%M:%S')} up {up}, {users:2d} user{'s' if users != 1 else ''},  "
                 f"load average: {load[0]:.2f}, {load[1]:.2f}, {load[2]:.2f}\n")
 
     def _cmd_uptime(self, args, shell, username, is_root):
         if "-s" in args:
             return datetime.fromtimestamp(self.identity.boot_time, self._tz()).strftime("%Y-%m-%d %H:%M:%S") + "\n", 0
-        return self._uptime_line(), 0
+        return self._uptime_line(len(self._logged_in(shell, username, is_root))), 0
 
     def _login_origin(self, shell) -> str:
         return shell.client_ip or self.identity.last_login_ip
 
+    def _logged_in(self, shell, username, is_root) -> list[tuple[str, str, str, float, str]]:
+        """Everybody at a terminal: account, terminal, origin, since when, doing what."""
+        from honeypot.core.shell_state import shell_states
+
+        name = "root" if is_root else (username or "user")
+        found = [(name, shell.tty, self._login_origin(shell), shell.login_time, "w")] if shell.seated else []
+        found += [(other.username, other.tty, self._login_origin(other), other.login_time, "-bash")
+                  for other in shell_states.beside(shell) if other.seated]
+        return sorted(found, key=lambda row: int(row[1].partition("/")[2]))
+
     def _cmd_w(self, args, shell, username, is_root):
-        name = ("root" if is_root else (username or "user"))[:8]
-        login = datetime.fromtimestamp(shell.login_time, self._tz()).strftime("%H:%M")
-        return (
-            self._uptime_line()
-            + "USER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\n"
-            + f"{name:<8} pts/0    {self._login_origin(shell)[:16]:<16} {login}    0.00s  0.03s  0.00s w\n"
-        ), 0
+        there = self._logged_in(shell, username, is_root)
+        out = self._uptime_line(len(there)) + "USER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU WHAT\n"
+        for name, tty, origin, since, doing in there:
+            login = datetime.fromtimestamp(since, self._tz()).strftime("%H:%M")
+            idle = "0.00s" if doing == "w" else f"{min(59, int(time.time() - since) % 60)}.00s"
+            out += f"{name[:8]:<8} {tty:<8} {origin[:16]:<16} {login}   {idle:>6}  0.03s  0.00s {doing}\n"
+        return out, 0
 
     def _cmd_who(self, args, shell, username, is_root):
-        name = "root" if is_root else (username or "user")
-        when = datetime.fromtimestamp(shell.login_time, self._tz()).strftime("%Y-%m-%d %H:%M")
-        return f"{name:<8} pts/0        {when} ({self._login_origin(shell)})\n", 0
+        return "".join(f"{name:<8} {tty:<12} {datetime.fromtimestamp(since, self._tz()):%Y-%m-%d %H:%M} ({origin})\n"
+                       for name, tty, origin, since, _doing in self._logged_in(shell, username, is_root)), 0
 
     def _cmd_last(self, args, shell, username, is_root):
         name = ("root" if is_root else (username or "user"))[:8]
         when = datetime.fromtimestamp(shell.login_time, self._tz())
         boot = datetime.fromtimestamp(self.identity.boot_time, self._tz())
+        before, origin = shell.login_before
+        earlier = ""
+        if before > self.identity.boot_time and origin:
+            began = datetime.fromtimestamp(before, self._tz())
+            stayed = self._seeded(f"stay:{int(before)}").randint(120, 5400)
+            over = datetime.fromtimestamp(min(before + stayed, shell.login_time - 5), self._tz())
+            stayed = int(over.timestamp() - before)
+            earlier = (f"{'root':<8} pts/0        {origin[:16]:<16} {began:%a %b %e %H:%M} - {over:%H:%M}  "
+                       f"({stayed // 3600:02d}:{stayed % 3600 // 60:02d})\n")
         return (
-            f"{name:<8} pts/0        {self._login_origin(shell)[:16]:<16} {when.strftime('%a %b %e %H:%M')}   still logged in\n"
+            f"{name:<8} {shell.tty:<12} {self._login_origin(shell)[:16]:<16} {when.strftime('%a %b %e %H:%M')}   still logged in\n{earlier}"
             f"reboot   system boot  {self.identity.kernel[:16]:<16} {boot.strftime('%a %b %e %H:%M')}   still running\n"
             f"\nwtmp begins {boot.strftime('%a %b %e %H:%M:%S %Y')}\n"
         ), 0
 
     def _cmd_date(self, args, shell, username, is_root):
-        now = datetime.now(timezone.utc) if ("-u" in args or "--utc" in args) else self._now()
-        if any(a in ("-s", "--set") or a.startswith("--set=") for a in args) and not is_root:
-            return "date: cannot set date: Operation not permitted\n", 1
-        formats = [a for a in args if a.startswith("+")]
-        if formats:
-            wanted = formats[0][1:129]
-            try:
-                return now.strftime(wanted.replace("%s", str(int(now.timestamp())))) + "\n", 0
-            except (ValueError, OverflowError):
-                return f"date: invalid date ‘{wanted}’\n", 1
-        return now.strftime("%a %b %e %H:%M:%S %Z %Y") + "\n", 0
+        flags, values, operands = self._split_flags(args, "dsrf")
+        long = {a.partition("=")[0]: a.partition("=")[2] for a in args if a.startswith("--")}
+        utc = "u" in flags or "--utc" in long or "--universal" in long
+        zone = timezone.utc if utc else self._tz()
+        given = values.get("d", long.get("--date"))
+        given = given if given is not None else values.get("s", long.get("--set"))
+        moment, refused = self._now().astimezone(zone), ""
+        if given is not None:
+            seconds = moment_of(given, False, zone)
+            if seconds is None:
+                return err(f"date: invalid date ‘{given}’\n"), 1
+            moment = datetime.fromtimestamp(seconds, zone)
+            if "s" in values or "--set" in long:
+                # It says what the time would have been either way.
+                refused = "" if is_root else err("date: cannot set date: Operation not permitted\n")
+                if is_root:
+                    shell.machine.clock = seconds - time.time()
+        elif "r" in values or "--reference" in long:
+            name = values.get("r", long.get("--reference", ""))
+            entry = self.fs.lookup(self._path(name))
+            if entry is None:
+                return err(f"date: {name}: No such file or directory\n"), 1
+            moment = datetime.fromtimestamp(entry.when(), zone)
+        formats = [a[1:257] for a in operands if a.startswith("+")]
+        extra = next((a for a in operands if not a.startswith("+")), None)
+        if len(formats) > 1 or extra is not None and formats:
+            return err(f"date: extra operand ‘{extra or '+' + formats[1]}’\nTry 'date --help' for more information.\n"), 1
+        if extra is not None:
+            return err(f"date: invalid date ‘{extra}’\n"), 1
+        if "R" in flags or "--rfc-email" in long:
+            formats = ["%a, %d %b %Y %H:%M:%S %z"]
+        elif "I" in flags or "--iso-8601" in long:
+            formats = ["%F" if long.get("--iso-8601", "") not in ("seconds", "s") else "%FT%T%:z"]
+        return refused + _date_text(moment, formats[0] if formats else "%a %b %e %H:%M:%S %Z %Y") + "\n", 1 if refused else 0
 
     # -- processes ---------------------------------------------------------
 
-    def _session_processes(self, shell, username, is_root, command: str) -> list[Process]:
-        """The visitor's own processes: the login chain, the shell, the command."""
-        name = "root" if is_root else (username or "user")
-        listener = hostfacts.process_named(self.identity, "sshd")
-        parent = listener.pid if listener else 1
-        own = shell.pid + 12 + len(shell.history)
-        rows = [
-            Process(shell.pid - 2, parent, "root", f"sshd: {name} [priv]", "sshd", 13920, 9068, stat="Ss"),
-            Process(shell.pid, shell.pid - 1 if not is_root else shell.pid - 2, name, "-bash", "bash", 10048, 5128, tty="pts/0", stat="Ss"),
-            Process(own, shell.pid, name, command, command.split()[0], 10624, 3284, tty="pts/0", stat="R+"),
-        ]
-        if not is_root:
-            rows.insert(1, Process(shell.pid - 1, shell.pid - 2, name, f"sshd: {name}@pts/0", "sshd", 14052, 6012, stat="S"))
-        else:
-            rows[0] = Process(shell.pid - 2, parent, "root", "sshd: root@pts/0", "sshd", 13920, 9068, stat="Ss")
-        return rows
-
     def _all_processes(self, shell, username, is_root, command: str) -> list[Process]:
-        killed = getattr(shell, "killed", set())
-        daemons = [p for p in hostfacts.processes(self.identity) if p.pid not in killed]
-        return daemons + self._session_processes(shell, username, is_root, command)
-
-    @staticmethod
-    def _ps_user(name: str) -> str:
-        return name if len(name) <= 8 else name[:7] + "+"
-
-    def _start_column(self, session: bool, shell) -> str:
-        when = shell.login_time if session else self.identity.boot_time
-        stamp = datetime.fromtimestamp(when, self._tz())
-        if self._now().timestamp() - when < 86400:
-            return stamp.strftime("%H:%M")
-        return stamp.strftime("%b%d")
+        """The host's processes, the visitor's own, and the command asking."""
+        name = "root" if is_root else (username or "user")
+        own = [proc for proc, _when in procfs.session_processes(shell, self.identity)]
+        front = shell.front_pid
+        return [*(proc for proc in (*self._processes(), *own) if not shell.machine.hides(proc.pid)), Process(
+            shell.last_pid + 12 + len(shell.history), front, name, command, command.split()[0], 10624, 3284, tty=shell.seat, stat="R+")]
 
     def _cmd_ps(self, args, shell, username, is_root):
-        joined = "".join(args)
-        command = "ps " + " ".join(args) if args else "ps"
-        table_rows = self._all_processes(shell, username, is_root, command)
-        own_pids = {p.pid for p in table_rows[-4:] if p.tty == "pts/0"}
-        everything = any(flag in joined for flag in ("a", "e", "A", "x")) and bool(args)
-        if not everything:
-            lines = ["    PID TTY          TIME CMD"]
-            for proc in table_rows:
-                if proc.tty == "pts/0":
-                    lines.append(f"{proc.pid:>7} {proc.tty:<8} 00:00:00 {proc.name}")
-            return "\n".join(lines) + "\n", 0
-        total_kb = self.identity.mem_kb
-        if "u" in joined and "-" not in args[0][:1] or joined in ("aux", "-aux", "auxf", "auxw", "auxww", "axu", "-auxww"):
-            lines = ["USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND"]
-            for proc in table_rows:
-                session = proc.pid in own_pids or proc.command.startswith("sshd: ") and "listener" not in proc.command
-                lines.append(
-                    f"{self._ps_user(proc.user):<8} {proc.pid:>7} {0.0:4.1f} {proc.rss * 100 / total_kb:4.1f} "
-                    f"{proc.vsz:>6} {proc.rss:>5} {proc.tty:<8} {proc.stat:<4} "
-                    f"{self._start_column(session, shell):>5}   0:0{(proc.pid * 7) % 4} {proc.command}"
-                )
-            return "\n".join(lines) + "\n", 0
-        if "f" in joined or "l" in joined:
-            lines = ["UID          PID    PPID  C STIME TTY          TIME CMD"]
-            for proc in table_rows:
-                session = proc.pid in own_pids
-                lines.append(
-                    f"{self._ps_user(proc.user):<8} {proc.pid:>7} {proc.ppid:>7}  0 "
-                    f"{self._start_column(session, shell):>5} {proc.tty:<8} 00:00:0{(proc.pid * 7) % 4} {proc.command}"
-                )
-            return "\n".join(lines) + "\n", 0
-        lines = ["    PID TTY          TIME CMD"]
-        for proc in table_rows:
-            lines.append(f"{proc.pid:>7} {proc.tty:<8} 00:00:0{(proc.pid * 7) % 4} {proc.name}")
-        return "\n".join(lines) + "\n", 0
+        table = self._all_processes(shell, username, is_root, " ".join(["ps", *args]))
+        asking = table[-1]
+        table += [replace(asking, pid=asking.pid + n, command=beside, name=posixpath.basename(beside.split()[0])[:15], stat="S+",
+                          vsz=6432 + 4 * n, rss=720 + 4 * n)
+                  for n, beside in enumerate(self.beside, 1) if beside.split()]
+        own = {p.pid: when for p, when in procfs.own_processes(shell, self.identity)}
+        own.update({asking.pid + n: time.time() for n in range(16)})
+        ahead, zone = shell.machine.clock, self._tz()
+        uids: dict[str, int] = {}
+        rows = []
+        for proc in sorted(table, key=lambda p: p.pid):
+            began = own.get(proc.pid) or shell.machine.since(proc, self.identity)
+            if proc.user not in uids:
+                uids[proc.user] = self._uid_of(proc.user)
+            rows.append(ps.Row(proc, datetime.fromtimestamp(began + ahead, zone), 0 if proc.pid in own else
+                               bootlog.cpu_seconds(proc.name, proc.pid, time.time() - began, proc.kernel), uids[proc.user]))
+        me = "root" if is_root else (username or "user")
+        return ps.show(args, rows, shell.seat, me, self._now(), self.identity.mem_kb, self.identity.cpu_cores)
 
     def _cmd_top(self, args, shell, username, is_root):
         i = self.identity
@@ -354,7 +448,7 @@ class SystemCommands:
         running = 1
         mib = 1024.0
         out = [
-            "top -" + self._uptime_line().rstrip("\n"),
+            "top -" + self._uptime_line(len(self._logged_in(shell, username, is_root))).rstrip("\n"),
             f"Tasks: {len(rows):3d} total, {running:3d} running, {len(rows) - running:3d} sleeping,   0 stopped,   0 zombie",
             "%Cpu(s):  0.3 us,  0.2 sy,  0.0 ni, 99.5 id,  0.0 wa,  0.0 hi,  0.0 si,  0.0 st",
             f"MiB Mem : {m.total / mib:8.1f} total, {m.free / mib:8.1f} free, {m.used / mib:8.1f} used, {m.buff_cache / mib:8.1f} buff/cache",
@@ -363,11 +457,13 @@ class SystemCommands:
             "    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND",
         ]
         ordered = sorted(userland, key=lambda p: -p.rss) + [p for p in rows if p.kernel]
+        own = {p.pid for p, _when in procfs.own_processes(shell, i)}
         for proc in ordered[:60]:
+            used = 0 if proc.pid in own else bootlog.cpu_seconds(proc.name, proc.pid, time.time() - shell.machine.since(proc, i), proc.kernel)
             state = "R" if proc.name == "top" else ("I" if proc.kernel and proc.stat.startswith("I") else "S")
             out.append(
-                f"{proc.pid:>7} {self._ps_user(proc.user):<8}  20   0 {proc.vsz:>7} {proc.rss:>6} {proc.rss * 2 // 3:>6} {state} "
-                f"{0.0:5.1f} {proc.rss * 100 / i.mem_kb:5.1f} {0:>3}:0{(proc.pid * 7) % 6}.{(proc.pid * 13) % 100:02d} {proc.name[:15]}"
+                f"{proc.pid:>7} {ps.short_user(proc.user):<8}  20   0 {proc.vsz:>7} {proc.rss:>6} {proc.rss * 2 // 3:>6} {state} "
+                f"{0.0:5.1f} {proc.rss * 100 / i.mem_kb:5.1f} {used // 60:>3}:{used % 60:02d}.{(proc.pid * 13) % 100:02d} {proc.name[:15]}"
             )
         return "\n".join(out) + "\n", 0
 
@@ -384,7 +480,7 @@ class SystemCommands:
     def _cmd_pgrep(self, args, shell, username, is_root):
         flags, _values, patterns = self._split_flags(args, "uUGgPts")
         if not patterns:
-            return "pgrep: no matching criteria specified\nTry `pgrep --help' for more information.\n", 2
+            return err("pgrep: no matching criteria specified\nTry `pgrep --help' for more information.\n"), 2
         found = self._matching(shell, username, is_root, patterns, "f" in flags, "x" in flags)
         if "c" in flags:
             return f"{len(found)}\n", 0 if found else 1
@@ -394,63 +490,130 @@ class SystemCommands:
     def _cmd_pidof(self, args, shell, username, is_root):
         names = [a for a in args if not a.startswith("-")]
         found = self._matching(shell, username, is_root, names, False, True)
-        return (" ".join(str(p.pid) for p in reversed(found)) + "\n", 0) if found else ("\n", 1)
+        return (" ".join(str(p.pid) for p in reversed(found)) + "\n", 0) if found else ("", 1)
 
-    def _kill(self, shell, is_root, victims: list[Process]) -> None:
-        killed = getattr(shell, "killed", None)
-        if killed is None:
-            killed = shell.killed = set()
+    #: What systemd starts again: always, or when a signal like KILL ends it.
+    _RESTARTED = {"systemd-journal": "always", "systemd-logind": "always", "systemd-network": "always", "systemd-resolve": "always",
+                  "systemd-timesyn": "always", "systemd-udevd": "always", "agetty": "always", "sshd": "failure", "cron": "failure",
+                  "mysqld": "failure", "rsyslogd": "failure"}
+
+    def _kill(self, shell, is_root, victims: list[Process], signal: int = 15) -> None:
+        self.signal = signal
+        gone = {p.pid for p in victims if p.pid > 1 and not p.kernel and (is_root or p.user == shell.acting(shell.username, is_root)[0])}
+        shell.machine.kill(gone)
         for proc in victims:
-            if (is_root or proc.user == shell.username) and len(killed) < 512:
-                killed.add(proc.pid)
+            again = self._RESTARTED.get(proc.name, "") if proc.pid in gone and proc.ppid == 1 else ""
+            if again == "always" or again == "failure" and signal not in (1, 2, 13, 15):
+                shell.machine.start(self.identity, proc.name, shell.spawn() + 40 + len(shell.machine.killed))
+        for job in shell.jobs:
+            if job.pid in gone:
+                jobs.signalled(job, signal)
+        from honeypot.core.shell_state import shell_states
+
+        for other in shell_states.beside(shell):
+            for job in other.jobs:
+                if job.pid in gone:
+                    jobs.signalled(job, signal)
+            # An interactive bash ignores a TERM; the sshd above it does not.
+            if other.hang_up is not None and (other.pid in gone and signal in (1, 9) or gone & {other.pid - 1, other.pid - 2}):
+                other.hang_up()
 
     def _cmd_kill(self, args, shell, username, is_root):
-        if "-l" in args:
-            return (" 1) SIGHUP\t 2) SIGINT\t 3) SIGQUIT\t 4) SIGILL\t 5) SIGTRAP\n"
-                    " 6) SIGABRT\t 7) SIGBUS\t 8) SIGFPE\t 9) SIGKILL\t10) SIGUSR1\n"
-                    "11) SIGSEGV\t12) SIGUSR2\t13) SIGPIPE\t14) SIGALRM\t15) SIGTERM\n"), 0
-        targets = [a for a in args if not a.startswith("-") or a[1:].isdigit() and args.index(a) > 0 and False]
-        if not targets:
-            return "kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]\n", 2
+        usage = err("kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]\n"), 2
+        if args[:1] in (["-l"], ["-L"]):
+            return self._signals(args[1:])
+        targets = list(args)
+        if targets[:1] in (["-s"], ["-n"]):
+            wanted, targets = targets[1] if len(targets) > 1 else "", targets[2:]
+        elif targets and re.match(r"-.", targets[0]) and targets[0] != "--":
+            wanted, targets = targets[0][1:], targets[1:]
+        else:
+            wanted = "TERM"
+        targets = targets[1:] if targets[:1] == ["--"] else targets
+        signal = signal_number(wanted)
+        if not targets and signal is not None:
+            return usage
+        if signal is None:
+            return err(self.voice.builtin(f"kill: {wanted}: invalid signal specification")), 1
         known = {p.pid: p for p in self._all_processes(shell, username, is_root, "kill")}
+        theirs = {job.pid: job for job in shell.jobs if job.running}
         out, code = [], 0
         for target in targets:
-            if not target.lstrip("%").isdigit():
-                out.append(f"-bash: kill: {target}: arguments must be process or job IDs")
+            if target.startswith("%") and not self.by_path:
+                job = jobs.find(shell, target)
+                if job is None or not job.running:
+                    out.append(self.voice.builtin(f"kill: {target}: no such job"))
+                    code = 1
+                else:
+                    jobs.signalled(job, signal)
+                continue
+            if not re.fullmatch(r"-?\d+", target):
+                out.append(self.voice.builtin(f"kill: {target}: arguments must be process or job IDs"))
                 code = 1
                 continue
-            proc = known.get(int(target[:9]))
-            if proc is None:
-                out.append(f"-bash: kill: ({target}) - No such process")
+            pid = abs(int(target[:10]))
+            proc = known.get(pid)
+            if pid in theirs:
+                jobs.signalled(theirs[pid], signal)
+            elif proc is None:
+                out.append(self.voice.builtin(f"kill: ({target}) - No such process"))
                 code = 1
             elif not is_root and proc.user != (username or "user"):
-                out.append(f"-bash: kill: ({target}) - Operation not permitted")
+                out.append(self.voice.builtin(f"kill: ({target}) - Operation not permitted"))
+                code = 1
+            elif signal:
+                self._kill(shell, is_root, [proc], signal)
+        said = "".join(out)
+        if self.by_path:
+            # The program of that name, not the shell's builtin.
+            said = "".join(
+                f"kill: failed to parse argument: '{found.group(1)}'\n" if (found := re.search(r"kill: (.*): arguments must be", text)) else
+                f"kill: ({found.group(1)}): {found.group(2)}\n" if (found := re.search(r"kill: \((.*?)\) - (.*)", text)) else text
+                for text in out)
+        return err(said), code
+
+    def _signals(self, asked: list[str]) -> tuple[str, int]:
+        """``kill -l``: the table, or the other name of each signal asked for."""
+        if not asked:
+            cells = [f"{number:2d}) SIG{name}" for number, name in _SIGNALS.items()]
+            return "".join("\t".join(cells[i:i + 5]) + "\n" for i in range(0, len(cells), 5)), 0
+        out, code = [], 0
+        for word in asked:
+            number = signal_number(str(int(word) & 127) if word.isdecimal() and len(word) < 9 else word)
+            if number is None:
+                out.append(err(self.voice.builtin(f"kill: {word}: invalid signal specification")))
                 code = 1
             else:
-                self._kill(shell, is_root, [proc])
-        return "\n".join(out) + ("\n" if out else ""), code
+                out.append(f"{_SIGNALS.get(number, 'EXIT') if word.isdecimal() else number}\n")
+        return "".join(out), code
 
     def _cmd_pkill(self, args, shell, username, is_root):
         flags, _values, patterns = self._split_flags(args, "uUGgPts")
-        patterns = [p for p in patterns if not p.isdigit() or len(patterns) == 1]
+        patterns = [p for p in patterns if not p.isdecimal() or len(patterns) == 1]
         if not patterns:
-            return "pkill: no matching criteria specified\nTry `pkill --help' for more information.\n", 2
+            return err("pkill: no matching criteria specified\nTry `pkill --help' for more information.\n"), 2
         found = self._matching(shell, username, is_root, patterns, "f" in flags, "x" in flags)
-        self._kill(shell, is_root, found)
+        self._kill(shell, is_root, found, self._signal_of(args))
         return "", 0 if found else 1
+
+    @staticmethod
+    def _signal_of(args: list[str]) -> int:
+        """The signal ``pkill -9`` and ``killall -KILL`` ask for."""
+        named = next((a[1:] for a in args if re.match(r"-(?:\d+|SIG[A-Z]+|[A-Z]{3,})$", a)), "TERM")
+        return signal_number(named) or 15
 
     def _cmd_killall(self, args, shell, username, is_root):
         names = [a for a in args if not a.startswith("-")]
         if not names:
-            return "Usage: killall [OPTION]... [--] NAME...\n", 1
+            return err("Usage: killall [OPTION]... [--] NAME...\n"), 1
         out, code = [], 0
         for name in names:
             found = self._matching(shell, username, is_root, [name], False, True)
             if not found:
                 out.append(f"{name}: no process found")
                 code = 1
-            self._kill(shell, is_root, found)
-        return "\n".join(out) + ("\n" if out else ""), code
+            self._kill(shell, is_root, found, self._signal_of(args))
+        return err(out), code
 
     # -- network -----------------------------------------------------------
 
@@ -510,8 +673,8 @@ class SystemCommands:
                 f"    link/ether {i.mac} brd ff:ff:ff:ff:ff:ff\n"
             ), 0
         if subject.startswith("n"):
-            return f"{i.gateway} dev eth0 lladdr {i.mac[:9]}00:00:01 REACHABLE\n", 0
-        return ("Usage: ip [ OPTIONS ] OBJECT { COMMAND | help }\n"
+            return f"{i.gateway} dev eth0 lladdr {hostfacts.gateway_mac(i)} REACHABLE\n", 0
+        return err("Usage: ip [ OPTIONS ] OBJECT { COMMAND | help }\n"
                 "where  OBJECT := { link | address | route | neigh | rule | netns }\n"), 255
 
     def _cmd_route(self, args, shell, username, is_root):
@@ -570,7 +733,7 @@ class SystemCommands:
                 rows.append((proto, f"{local}:{'ssh' if not numeric else lport}", f"{remote}:{rport}", "ESTABLISHED",
                              f"{shell.pid - 2}/sshd: root@pts"))
         if listening:
-            for sock in hostfacts.listeners(self.identity):
+            for sock in self._listeners():
                 if (sock.proto == "tcp" and not want_tcp) or (sock.proto == "udp" and not want_udp):
                     continue
                 proto = sock.proto + ("6" if sock.address == "::" else "")
@@ -586,7 +749,7 @@ class SystemCommands:
     def _cmd_ss(self, args, shell, username, is_root):
         flags = self._socket_flags(args)
         if "s" in flags and len(flags.replace("s", "")) == 0:
-            listeners = hostfacts.listeners(self.identity)
+            listeners = self._listeners()
             tcp = sum(1 for s in listeners if s.proto == "tcp")
             return (
                 f"Total: {140 + len(listeners)}\n"
@@ -606,7 +769,7 @@ class SystemCommands:
             rows.append(["Netid", "State", "Recv-Q", "Send-Q", "Local Address:Port", "Peer Address:Port", "Process"])
         if listening:
             # The same sockets netstat lists, in ss's notation.
-            for sock in hostfacts.listeners(self.identity):
+            for sock in self._listeners():
                 if (sock.proto == "tcp" and not want_tcp) or (sock.proto == "udp" and not want_udp):
                     continue
                 if sock.address == "::":
@@ -621,42 +784,27 @@ class SystemCommands:
             for proto, local, lport, remote, rport in self._connections(shell):
                 owner = f'users:(("sshd",pid={shell.pid - 2},fd=4))' if (programs and is_root) else ""
                 rows.append([proto, "ESTAB", "0", "0", f"{local}:{lport}", f"{remote}:{rport}", owner])
+        if "t" in flags and "u" not in flags or "u" in flags and "t" not in flags:
+            # Asked for one kind of socket, it does not say which.
+            return table([row[1:] for row in rows], left=(0, 5)), 0
         return table(rows, left=(0, 1, 6)), 0
 
-    def _resolve_host(self, host: str) -> str:
-        return host if dropper.is_ip_literal(host) else dropper.resolved_address(host, self.identity.seed)
-
-    def _cmd_ping(self, args, shell, username, is_root):
-        flags, values, operands = self._split_flags(args, "cisWwtIq")
-        if not operands:
-            return "ping: usage error: Destination address required\n", 1
-        host = operands[0][:253]
-        address = self._resolve_host(host)
-        try:
-            count = max(1, min(4, int(values.get("c", "4")[:4])))
-        except ValueError:
-            count = 4
-        rng = random.Random(f"{self.identity.seed}:ping:{address}")
-        base = rng.uniform(0.9, 48.0)
-        times = [base + rng.uniform(-0.4, 0.6) for _ in range(count)]
-        ttl = rng.choice([52, 54, 56, 57, 115, 117, 118])
-        lines = [f"PING {host} ({address}) 56(84) bytes of data."]
-        for index, elapsed in enumerate(times, start=1):
-            lines.append(f"64 bytes from {address}: icmp_seq={index} ttl={ttl} time={elapsed:.2f} ms" if elapsed < 10
-                         else f"64 bytes from {address}: icmp_seq={index} ttl={ttl} time={elapsed:.1f} ms")
-        mean = sum(times) / count
-        deviation = (sum((t - mean) ** 2 for t in times) / count) ** 0.5
-        lines += [
-            "", f"--- {host} ping statistics ---",
-            f"{count} packets transmitted, {count} received, 0% packet loss, time {(count - 1) * 1001}ms",
-            f"rtt min/avg/max/mdev = {min(times):.3f}/{mean:.3f}/{max(times):.3f}/{deviation:.3f} ms",
-        ]
-        return "\n".join(lines) + "\n", 0
+    def _resolve_host(self, host: str) -> Optional[str]:
+        """An address for ``host``; None for a name that cannot have one."""
+        if dropper.is_ip_literal(host):
+            return host
+        for line in (self.fs.read("/etc/hosts") or b"").decode("utf-8", "replace").splitlines():
+            fields = line.split("#", 1)[0].split()
+            if host in fields[1:]:
+                return fields[0]
+        return dropper.resolved_address(host, self.identity.seed) if dropper.may_resolve(host) else None
 
     def _cmd_nslookup(self, args, shell, username, is_root):
         names = [a for a in args if not a.startswith("-")]
         if not names:
             return "", 0
+        if self._resolve_host(names[0][:253]) is None:
+            return (f"Server:\t\t127.0.0.53\nAddress:\t127.0.0.53#53\n\n** server can't find {names[0][:253]}: NXDOMAIN\n\n"), 1
         return (
             "Server:\t\t127.0.0.53\nAddress:\t127.0.0.53#53\n\n"
             f"Non-authoritative answer:\nName:\t{names[0][:253]}\nAddress: {self._resolve_host(names[0][:253])}\n\n"
@@ -665,64 +813,10 @@ class SystemCommands:
     def _cmd_host(self, args, shell, username, is_root):
         names = [a for a in args if not a.startswith("-")]
         if not names:
-            return "Usage: host [-aCdilrTvVw] [-c class] [-N ndots] [-t type] [-W time]\n            [-R number] [-m flag] hostname [server]\n", 1
+            return err("Usage: host [-aCdilrTvVw] [-c class] [-N ndots] [-t type] [-W time]\n            [-R number] [-m flag] hostname [server]\n"), 1
+        if self._resolve_host(names[0][:253]) is None:
+            return f"Host {names[0][:253]} not found: 3(NXDOMAIN)\n", 1
         return f"{names[0][:253]} has address {self._resolve_host(names[0][:253])}\n", 0
-
-    def _unreachable(self, tool: str, args, port: int):
-        hosts = [a for a in args if not a.startswith("-")]
-        if not hosts:
-            return None
-        host = hosts[0].rsplit("@", 1)[-1].split(":", 1)[0][:253]
-        return host
-
-    def _cmd_ssh(self, args, shell, username, is_root):
-        host = self._unreachable("ssh", args, 22)
-        if host is None:
-            return ("usage: ssh [-46AaCfGgKkMNnqsTtVvXxYy] [-B bind_interface]\n"
-                    "           [-b bind_address] [-c cipher_spec] [-D [bind_address:]port]\n"
-                    "           destination [command]\n"), 255
-        return f"ssh: connect to host {host} port 22: Connection timed out\n", 255
-
-    def _cmd_scp(self, args, shell, username, is_root):
-        remote = next((a for a in args if ":" in a and not a.startswith("-")), None)
-        if remote is None:
-            return "usage: scp [-346BCpqrTv] [-c cipher] [-F ssh_config] [-i identity_file]\n            [-J destination] [-l limit] [-o ssh_option] [-P port]\n            [-S program] source ... target\n", 1
-        host = remote.split(":", 1)[0].rsplit("@", 1)[-1][:253]
-        return f"ssh: connect to host {host} port 22: Connection timed out\nlost connection\n", 1
-
-    def _cmd_telnet(self, args, shell, username, is_root):
-        hosts = [a for a in args if not a.startswith("-")]
-        if not hosts:
-            return "", 0
-        address = self._resolve_host(hosts[0][:253])
-        return f"Trying {address}...\ntelnet: Unable to connect to remote host: Connection timed out\n", 1
-
-    def _cmd_nc(self, args, shell, username, is_root):
-        if not [a for a in args if not a.startswith("-")]:
-            return ("usage: nc [-46CDdFhklNnrStUuvZz] [-I length] [-i interval] [-M ttl]\n"
-                    "\t  [-m minttl] [-O length] [-P proxy_username] [-p source_port]\n"
-                    "\t  [-q seconds] [-s source] [-T keyword] [-V rtable] [-W recvlimit] [-w timeout]\n"
-                    "\t  [-X proxy_protocol] [-x proxy_address[:port]] \t  [destination] [port]\n"), 1
-        return "", 1
-
-    def _cmd_netcat(self, args, shell, username, is_root):
-        return self._cmd_nc(args, shell, username, is_root)
-
-    def _cmd_iptables(self, args, shell, username, is_root):
-        if not is_root:
-            return "iptables v1.8.4 (legacy): can't initialize iptables table `filter': Permission denied (you must be root)\nPerhaps iptables or your kernel needs to be upgraded.\n", 3
-        if any(a in ("-L", "--list") for a in args):
-            return ("Chain INPUT (policy ACCEPT)\ntarget     prot opt source               destination         \n\n"
-                    "Chain FORWARD (policy ACCEPT)\ntarget     prot opt source               destination         \n\n"
-                    "Chain OUTPUT (policy ACCEPT)\ntarget     prot opt source               destination         \n"), 0
-        if any(a in ("-S", "--list-rules") for a in args):
-            return "-P INPUT ACCEPT\n-P FORWARD ACCEPT\n-P OUTPUT ACCEPT\n", 0
-        return "", 0
-
-    def _cmd_ufw(self, args, shell, username, is_root):
-        if not is_root:
-            return "ERROR: You need to be root to run this script\n", 1
-        return ("Status: inactive\n", 0) if "status" in args else ("", 0)
 
     # -- storage and kernel ------------------------------------------------
 
@@ -734,180 +828,281 @@ class SystemCommands:
             f"└─vda1 252:1    0 {size:>4}  0 part /\n"
         ), 0
 
+    def _mount_words(self, args: list[str]) -> tuple[str, str, list[str]]:
+        """(option letters, -o and -t together as ``type,option,…``, operands)."""
+        letters, chosen, operands, kind = "", [], [], ""
+        position = 0
+        while position < len(args):
+            arg = args[position]
+            position += 1
+            if arg in ("-o", "-t", "--options", "--types") and position < len(args):
+                value = args[position]
+                position += 1
+                kind, chosen = (value, chosen) if "t" in arg.strip("-")[0] else (kind, chosen + value.split(","))
+            elif arg.startswith(("-o", "-t")):
+                kind, chosen = (arg[2:], chosen) if arg[1] == "t" else (kind, chosen + arg[2:].split(","))
+            elif arg in ("--bind", "--rbind", "--move", "-B", "-R", "-M"):
+                chosen.append({"-B": "bind", "-R": "rbind", "-M": "move"}.get(arg, arg[2:]))
+            elif arg.startswith("-") and arg not in ("-", "--"):
+                letters += arg[1:] if not arg.startswith("--") else arg[2]
+            else:
+                operands.append(arg)
+        return letters, ",".join([kind, *chosen]), operands
+
     def _cmd_mount(self, args, shell, username, is_root):
-        if args:
-            return ("", 0) if is_root else ("mount: only root can do that\n", 1)
-        lines = []
-        for row in hostfacts.mounts(self.identity).splitlines():
-            device, where, kind, options = row.split()[:4]
-            lines.append(f"{device} on {where} type {kind} ({options})")
-        return "\n".join(lines) + "\n", 0
+        machine = shell.machine
+        letters, chosen, operands = self._mount_words(args)
+        kind, *chosen = chosen.split(",")
+        rows = [row.split() for row in machine.mounts(self.identity)]
+        if not operands and not chosen and "a" not in letters:
+            return "".join(f"{row[0]} on {row[1]} type {row[2]} ({row[3]})\n" for row in rows if kind in ("", row[2])), 0
+        if not is_root:
+            return err("mount: only root can do that\n"), 1
+        if not operands:
+            return ("", 0) if "a" in letters else (err("mount: bad usage\nTry 'mount --help' for more information.\n"), 1)
+        target = resolve_path(shell.cwd, operands[-1], shell.home)
+        if len(operands) == 1:
+            known = next((row for row in rows if target == row[1] or operands[0] == row[0]), None)
+            if known is None and "remount" in chosen and self.fs.lookup(target) is None:
+                return err(f"mount: {operands[0]}: mount point does not exist.\n"), 32
+            if known is None:
+                return err(f"mount: {operands[0]}: can't find in /etc/fstab.\n"), 1
+            if "remount" in chosen:
+                return "", 0
+            return err(f"mount: {known[1]}: {known[0]} already mounted on {known[1]}.\n"), 32
+        source = operands[0]
+        place = self.fs.lookup(target)
+        if place is None:
+            return err(f"mount: {operands[-1]}: mount point does not exist.\n"), 32
+        if "remount" in chosen:
+            there = any(row[1] == target for row in rows)
+            return ("", 0) if there else (err(f"mount: {operands[-1]}: mount point not mounted or bad option.\n"), 32)
+        virtual = {"tmpfs", "proc", "sysfs", "devpts", "devtmpfs", "ramfs", "debugfs", "tracefs", "securityfs", "cgroup"}
+        settings = [o for o in chosen if o not in ("bind", "rbind", "move", "defaults", "rw", "loop", "")]
+        if "bind" in chosen or "rbind" in chosen:
+            path = resolve_path(shell.cwd, source, shell.home)
+            held = self.fs.lookup(path)
+            if held is None:
+                return err(f"mount: {operands[-1]}: special device {source} does not exist.\n"), 32
+            if (held.kind == "dir") != (place.kind == "dir"):
+                return err(f"mount: {operands[-1]}: mount(2) system call failed: Not a directory.\n"), 32
+            over = max((row for row in rows if path == row[1] or path.startswith(row[1].rstrip("/") + "/")), key=lambda row: len(row[1]))
+            row = f"{over[0]} {target} {over[2]} {over[3]} 0 0"
+        elif place.kind != "dir":
+            return err(f"mount: {operands[-1]}: mount point is not a directory.\n"), 32
+        elif kind in virtual:
+            row = f"{source} {target} {kind} {_mount_options(settings, kind, self.identity.mem_kb)} 0 0"
+        else:
+            path = resolve_path(shell.cwd, source, shell.home)
+            device = self.fs.lookup(path)
+            if device is None and ":" in source:
+                return err(f"mount: {operands[-1]}: bad option; for several filesystems (e.g. nfs, cifs) you might need a "
+                           "/sbin/mount.<type> helper program.\n"), 32
+            if device is None:
+                return err(f"mount: {operands[-1]}: special device {source} does not exist.\n"), 32
+            if kind and kind not in ("auto", "ext4", "ext3", "ext2", "vfat", "xfs", "btrfs", "iso9660", "ntfs", "msdos"):
+                return err(f"mount: {operands[-1]}: unknown filesystem type '{kind}'.\n"), 32
+            if path != "/dev/vda1":
+                return err(f"mount: {operands[-1]}: wrong fs type, bad option, bad superblock on "
+                           f"{'/dev/loop0' if device.kind == 'file' else source}, missing codepage or helper program, or other error.\n"), 32
+            row = f"{source} {target} ext4 rw,relatime,errors=remount-ro 0 0"
+        if len(machine.mounted) < 64:
+            machine.mounted.append(row)
+        return "", 0
 
     def _cmd_umount(self, args, shell, username, is_root):
-        return ("", 0) if is_root else ("umount: only root can do that\n", 1)
+        machine = shell.machine
+        letters, _chosen, operands = self._mount_words(args)
+        if not operands:
+            return ("", 0) if "a" in letters and is_root else (err("umount: bad usage\nTry 'umount --help' for more information.\n"), 1)
+        said, failed = [], 0
+        for operand in operands:
+            path = resolve_path(shell.cwd, operand, shell.home)
+            row = next((r for r in reversed(machine.mounts(self.identity)) if r.split()[1] == path or r.split()[0] == operand), None)
+            problem = ""
+            if row is None:
+                problem = "not mounted." if self.fs.lookup(path) is not None else "no mount point specified."
+            elif not is_root:
+                problem = "must be superuser to unmount."
+            elif row not in machine.mounted and "l" not in letters and row.split()[1] not in ("/sys/kernel/security",):
+                problem = "target is busy."
+            if problem:
+                said.append(f"umount: {operand}: {problem}\n")
+                failed += 1
+            elif row in machine.mounted:
+                machine.mounted.remove(row)
+            elif row.split()[1] != "/":
+                machine.unmounted.add(row.split()[1])
+        return err("".join(said)), min(32 * failed, 255)
 
     def _cmd_dmesg(self, args, shell, username, is_root):
-        i = self.identity
-        product, vendor, hypervisor = hostfacts.platform_facts(i)
-        return (
-            f"[    0.000000] Linux version {i.kernel} (buildd@lcy02-amd64-045) (gcc version 9.4.0 (Ubuntu 9.4.0-1ubuntu1~20.04.1)) {i.kernel_build}\n"
-            f"[    0.000000] Command line: BOOT_IMAGE=/boot/vmlinuz-{i.kernel} root=UUID={hostfacts.root_uuid(i)} ro console=tty1 console=ttyS0\n"
-            f"[    0.000000] DMI: {vendor} {product}\n"
-            f"[    0.000000] Hypervisor detected: {hypervisor}\n"
-            f"[    0.004000] Memory: {i.mem_kb - 90000}K/{i.mem_kb + 60000}K available\n"
-            f"[    0.250000] smp: Brought up 1 node, {i.cpu_cores} CPU{'s' if i.cpu_cores > 1 else ''}\n"
-            "[    1.412000] EXT4-fs (vda1): mounted filesystem with ordered data mode. Opts: (null)\n"
-            "[    2.960000] systemd[1]: Detected virtualization %s.\n" % hypervisor.lower()
-            + f"[    2.961000] systemd[1]: Set hostname to <{i.hostname}>.\n"
-        ), 0
+        flags, values, _operands = self._split_flags(
+            [f"-l{a[8:]}" if a.startswith("--level=") else {"--ctime": "-T", "--clear": "-C", "--read-clear": "-c", "--notime": "-t",
+                                                              "--decode": "-x", "--human": "-H", "--kernel": "-k"}.get(a, a) for a in args], "lfns")
+        wrong = next((a for a in args if a.startswith("--") and "=" not in a and a not in _DMESG_WORDS), None)
+        if wrong:
+            return err(f"dmesg: unrecognized option '{wrong}'\nTry 'dmesg --help' for more information.\n"), 1
+        if {"c", "C"} & set(flags) and not is_root:
+            return err(f"dmesg: {'read kernel buffer' if 'c' in flags else 'clear kernel buffer'} failed: Operation not permitted\n"), 1
+        text = "" if "C" in flags or "n" in values else bootlog.dmesg(
+            self.identity, flags, frozenset(filter(None, values.get("l", "").split(","))), shell.machine.ring)
+        if {"c", "C"} & set(flags):
+            shell.machine.ring = max(shell.machine.ring, time.time() - self.identity.boot_time)
+        return text, 0
 
     def _cmd_lsmod(self, args, shell, username, is_root):
-        rows = [("Module", "Size", "Used by"), ("virtio_net", "53248", "0"), ("net_failover", "20480", "1 virtio_net"),
-                ("virtio_blk", "20480", "2"), ("crc32_pclmul", "16384", "0"), ("psmouse", "155648", "0"),
-                ("floppy", "81920", "0"), ("failover", "16384", "1 net_failover")]
+        rows = [("Module", "Size", "Used by"), *(
+            (name, str(size), f"{used} {'' if by == '-' else by.rstrip(',')}".rstrip()) for name, size, used, by in kernel_modules.loaded(shell))]
         return "".join(f"{name:<22} {size:>6}  {used}\n" for name, size, used in rows), 0
 
     def _cmd_sysctl(self, args, shell, username, is_root):
-        i = self.identity
-        values = {
-            "kernel.hostname": i.hostname, "kernel.osrelease": i.kernel, "kernel.ostype": "Linux",
-            "kernel.version": i.kernel_build, "vm.swappiness": "60", "net.ipv4.ip_forward": "0",
-            "kernel.pid_max": "4194304", "fs.file-max": "9223372036854775807",
-        }
+        """The kernel's settings: what ``/proc/sys`` holds, read and written."""
+        flags = "".join(a[1:] for a in args if re.fullmatch(r"-[a-zA-Z]+", a))
         names = [a for a in args if not a.startswith("-")]
-        if "-a" in args or not names:
-            return "".join(f"{k} = {v}\n" for k, v in sorted(values.items())), 0
+        shown = (lambda key, value: f"{value}\n") if "n" in flags or "b" in flags else (lambda key, value: f"{key} = {value}\n")
+        root = "/proc/sys/"
+        if "p" in flags or "f" in flags or "--system" in args:
+            path = self._path(names[0]) if names else "/etc/sysctl.conf"
+            held = self.fs.read(path)
+            if held is None:
+                return err(f'sysctl: cannot open "{names[0] if names else path}": No such file or directory\n'), 255
+            lines = [line.strip() for line in held.decode("utf-8", "replace").splitlines()[:512]]
+            names = [line for line in lines if line and line[0] not in "#;" and "=" in line]
+            if not names:
+                return "", 0
+        elif "a" in flags or "A" in flags or not names:
+            if "a" not in flags and "A" not in flags:
+                return self._usage("sysctl")
+            paths = sorted({p for p in (*self.fs.vfs.nodes, *shell.contents) if p.startswith(root) and self.fs.is_file(p)})
+            return "".join(shown(p[len(root):].replace("/", "."), (self.fs.read(p) or b"").decode("utf-8", "replace").strip()) for p in paths), 0
         out, code = [], 0
         for name in names:
-            key = name.split("=", 1)[0]
-            if "=" in name:
-                if not is_root:
-                    out.append(f"sysctl: permission denied on key '{key}'")
-                    code = 255
-                else:
-                    out.append(f"{key} = {name.split('=', 1)[1]}")
-            elif key in values:
-                out.append(f"{key} = {values[key]}")
-            else:
-                out.append(f"sysctl: cannot stat /proc/sys/{key.replace('.', '/')}: No such file or directory")
+            key, equals, value = (part.strip() for part in name.partition("="))
+            path = root + (key if "/" in key else key.replace(".", "/"))
+            if not self.fs.is_file(path):
+                out.append(err(f"sysctl: cannot stat {path}: No such file or directory\n"))
                 code = 255
-        return "\n".join(out) + "\n", code
+            elif not equals:
+                out.append(shown(key, (self.fs.read(path) or b"").decode("utf-8", "replace").strip()))
+            elif not is_root:
+                out.append(err(f"sysctl: permission denied on key '{key}'\n"))
+                code = 255
+            else:
+                shell.write_content(path, value.encode() + b"\n", False, OWN_OUTPUT)
+                out.append(shown(key, value))
+        return "".join(out), code
 
     def _cmd_getent(self, args, shell, username, is_root):
         if not args:
-            return "Usage: getent [OPTION...] database [key ...]\n", 1
-        source = {"passwd": hostfacts.passwd, "group": hostfacts.group}.get(args[0])
-        if source is None:
-            return ("", 2) if args[0] != "hosts" else (f"127.0.0.1       localhost\n", 0)
-        rows = source(self.identity).splitlines()
-        if len(args) > 1:
-            rows = [r for r in rows if r.split(":", 1)[0] in args[1:]]
-        return "\n".join(rows) + ("\n" if rows else ""), 0 if rows else 2
+            return err("Usage: getent [OPTION...] database [key ...]\n"), 1
+        database, keys = args[0], args[1:]
+        if database in ("hosts", "ahosts", "ahostsv4"):
+            table = [line.split() for line in (self.fs.read("/etc/hosts") or b"").decode("utf-8", "replace").splitlines()
+                     if line.strip() and not line.lstrip().startswith("#")]
+            if not keys:
+                return "".join(f"{row[0]:<15} {' '.join(row[1:])}\n" for row in table), 0
+            out, status = "", 0
+            for key in keys[:16]:
+                row = next((r for r in table if key in r), None)
+                address = None if row else self._resolve_host(key[:253])
+                if row is None and address is None:
+                    status = 2
+                elif database == "hosts":
+                    out += f"{row[0]:<15} {' '.join(row[1:])}\n" if row else f"{address:<15} {key}\n"
+                else:
+                    found = row[0] if row else address
+                    out += f"{found:<15} STREAM {key}\n{found:<15} DGRAM  \n{found:<15} RAW    \n"
+            return out, status
+        if database not in ("passwd", "group", "shadow", "gshadow", "services", "protocols"):
+            return err(f"Unknown database: {database[:64]}\nTry `getent --help' or `getent --usage' for more information.\n"), 1
+        held = self.fs.read(f"/etc/{database}")
+        rows = [] if held is None else [r for r in held.decode("utf-8", "replace").splitlines() if r and not r.startswith("#")]
+        if keys:
+            if database in ("services", "protocols"):
+                rows = [r for key in keys for r in rows if key in r.split()[:1] or re.match(rf"\S+\s+{re.escape(key)}(/|\s)", r)][:len(keys)]
+            else:
+                rows = [r for key in keys for r in rows if key == r.split(":", 1)[0] or len(r.split(":")) > 2 and key == r.split(":")[2]]
+        return "\n".join(rows) + ("\n" if rows else ""), 0 if rows or not keys else 2
 
     # -- services and packages ---------------------------------------------
 
-    def _unit(self, name: str):
-        key = name[:-8] if name.endswith(".service") else name
-        unit = _UNITS.get(key)
-        if unit is None:
-            return None
-        proc = hostfacts.process_named(self.identity, unit[2])
-        return (unit[0], unit[1], proc) if proc is not None else None
-
-    def _unit_status(self, name: str) -> tuple[str, int]:
-        unit = self._unit(name)
-        if unit is None:
-            shown = name if name.endswith(".service") else name + ".service"
-            return f"Unit {shown} could not be found.\n", 4
-        unit_name, description, proc = unit
-        since = datetime.fromtimestamp(self.identity.boot_time + 9, self._tz())
-        days = int(self.identity.uptime_seconds // 86400)
-        ago = f"{days} day{'s' if days != 1 else ''} ago" if days else "today"
-        return (
-            f"● {unit_name} - {description}\n"
-            f"     Loaded: loaded (/lib/systemd/system/{unit_name}; enabled; vendor preset: enabled)\n"
-            f"     Active: active (running) since {since.strftime('%a %Y-%m-%d %H:%M:%S %Z')}; {ago}\n"
-            f"   Main PID: {proc.pid} ({proc.name})\n"
-            f"      Tasks: 1 (limit: {self.identity.mem_kb // 860})\n"
-            f"     Memory: {proc.rss / 1024:.1f}M\n"
-            f"     CGroup: /system.slice/{unit_name}\n"
-            f"             └─{proc.pid} {proc.command}\n"
-        ), 0
-
-    def _cmd_systemctl(self, args, shell, username, is_root):
-        words = [a for a in args if not a.startswith("-")]
-        if not words:
-            return "", 0
-        verb, units = words[0], words[1:]
-        if verb == "status":
-            if not units:
-                return f"● {self.identity.hostname}\n    State: running\n     Jobs: 0 queued\n   Failed: 0 units\n", 0
-            return self._unit_status(units[0])
-        if verb in ("is-active", "is-enabled"):
-            known = bool(units) and self._unit(units[0]) is not None
-            answer = ("active" if known else "inactive") if verb == "is-active" else ("enabled" if known else "disabled")
-            return answer + "\n", 0 if known else (3 if verb == "is-active" else 1)
-        if verb in ("start", "stop", "restart", "reload", "enable", "disable", "mask", "unmask", "daemon-reload", "kill"):
-            if not is_root:
-                return (f"Failed to {verb} {units[0] if units else ''}: Interactive authentication required.\n"
-                        "See system logs and 'systemctl status' for details.\n"), 1
-            return "", 0
-        return "", 0
-
-    def _cmd_service(self, args, shell, username, is_root):
-        if len(args) >= 2 and args[1] == "status":
-            return self._unit_status(args[0])
-        if "--status-all" in args:
-            return "".join(f" [ + ]  {name}\n" for name in ("cron", "mysql", "rsyslog", "ssh", "udev")), 0
-        return ("", 0) if is_root or len(args) < 2 else (f"Failed to {args[1]} {args[0]}.service: Interactive authentication required.\n", 1)
-
     def _cmd_journalctl(self, args, shell, username, is_root):
-        return "-- Logs begin at %s. --\n" % datetime.fromtimestamp(self.identity.boot_time, self._tz()).strftime("%a %Y-%m-%d %H:%M:%S %Z"), 0
+        flags, values, _operands = self._split_flags(args, "nutpoSUg")
+        began = datetime.fromtimestamp(self.identity.boot_time, self._tz())
+        if not is_root and not self.fs.groups & {"adm", "systemd-journal"}:
+            return err("Hint: You are currently not seeing messages from other users and the system.\n"
+                       "      Users in groups 'adm', 'systemd-journal' can see all messages.\n"
+                       "      Pass -q to turn off this notice.\nNo journal files were opened due to insufficient permissions.\n"), 1
+        year = self._now().year
+        entries = []
+        for name in ("/var/log/syslog", "/var/log/auth.log"):
+            for line in (self.fs.read(name) or b"").decode("utf-8", "replace").splitlines():
+                try:
+                    entries.append((datetime.strptime(f"{year} {line[:15]}", "%Y %b %d %H:%M:%S"), line))
+                except ValueError:
+                    continue
+        entries.sort(key=lambda entry: entry[0])
+        unit = values.get("u", values.get("t", "")) or next((a.split("=", 1)[1] for a in args if a.startswith("--unit=")), "")
+        if unit:
+            known = self._unit(unit)
+            program = known.process if known is not None else unit
+            entries = [e for e in entries if re.match(rf"\S+\s+\S+ \S+ \S+ {re.escape(program)}\b", e[1], re.I)]
+        lines = [line for _when, line in entries]
+        count = values.get("n", "10" if "f" in flags else "")
+        if "r" in flags:
+            lines.reverse()
+        lines = lines[-int(count):] if count.isdecimal() and int(count) else lines
+        head = f"-- Logs begin at {began:%a %Y-%m-%d %H:%M:%S %Z}, end at {self._now():%a %Y-%m-%d %H:%M:%S %Z}. --\n"
+        return ("" if "--no-pager" in args and "q" in flags else head) + ("".join(line + "\n" for line in lines) or "-- No entries --\n"), 0
 
     def _cmd_crontab(self, args, shell, username, is_root):
-        if "-l" in args:
-            return "no crontab for " + ("root" if is_root else (username or "user")) + "\n", 1
-        return "", 0
-
-    def _apt(self, args, shell, username, is_root):
-        from honeypot.core.vfs import PROGRAMS
-
-        words = [a for a in args if not a.startswith("-")]
-        verb = words[0] if words else ""
-        if verb in ("install", "remove", "purge", "upgrade", "dist-upgrade", "update", "autoremove", "full-upgrade") and not is_root:
-            if verb == "update":
-                return ("Reading package lists... Done\n"
-                        "E: Could not open lock file /var/lib/apt/lists/lock - open (13: Permission denied)\n"
-                        "E: Unable to lock directory /var/lib/apt/lists/\n"), 100
-            return ("E: Could not open lock file /var/lib/dpkg/lock-frontend - open (13: Permission denied)\n"
-                    "E: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), are you root?\n"), 100
-        if verb == "update":
-            return ("Hit:1 http://archive.ubuntu.com/ubuntu focal InRelease\n"
-                    "Hit:2 http://archive.ubuntu.com/ubuntu focal-updates InRelease\n"
-                    "Hit:3 http://security.ubuntu.com/ubuntu focal-security InRelease\n"
-                    "Reading package lists... Done\n"), 0
-        preamble = "Reading package lists... Done\nBuilding dependency tree       \nReading state information... Done\n"
-        if verb == "install":
-            lines = [preamble.rstrip("\n")]
-            for package in words[1:8]:
-                if package not in PROGRAMS and package not in ("net-tools", "openssh-server", "cron", "coreutils"):
-                    return preamble + f"E: Unable to locate package {package[:64]}\n", 100
-                lines.append(f"{package} is already the newest version.")
-            lines.append("0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.")
-            return "\n".join(lines) + "\n", 0
-        if verb in ("upgrade", "dist-upgrade", "full-upgrade", "autoremove", "remove", "purge"):
-            return preamble + "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n", 0
-        return "", 0
-
-    def _cmd_apt(self, args, shell, username, is_root):
-        return self._apt(args, shell, username, is_root)
-
-    def _cmd_apt_get(self, args, shell, username, is_root):
-        return self._apt(args, shell, username, is_root)
-
-    def _cmd_dpkg(self, args, shell, username, is_root):
-        if "--print-architecture" in args:
-            return "amd64\n", 0
+        flags, values, operands = self._split_flags(args, "u")
+        me = "root" if is_root else (username or "user")
+        owner = values.get("u", me)
+        if owner != me and not is_root:
+            return err("must be privileged to use -u\n"), 1
+        accounts = (self.fs.read("/etc/passwd") or b"").decode("utf-8", "replace").splitlines()
+        if not any(row.startswith(owner + ":") for row in accounts):
+            return err(f"crontab:  user `{owner}' unknown\n"), 1
+        path = f"/var/spool/cron/crontabs/{owner}"
+        table = self.fs.read(path)
+        if "l" in flags or "r" in flags or "e" in flags:
+            if table is None:
+                if "e" not in flags:
+                    return err(f"no crontab for {owner}\n"), 1
+                shell_says = f"no crontab for {owner} - using an empty one\n"
+            if "e" in flags:
+                # On a terminal this never gets here; see foreground.
+                return err(("" if table is not None else shell_says) + "Error opening terminal: unknown.\n"
+                           'crontab: "/usr/bin/sensible-editor" exited with status 1\n'), 1
+            if "r" in flags:
+                shell.remove_path(path, False)
+            listed = table.decode("utf-8", "surrogateescape")
+            if listed.startswith(_CRONTAB_MARK):
+                # Three lines cron's own program puts first and leaves out here.
+                listed = "".join(listed.splitlines(keepends=True)[3:])
+            return listed if "l" in flags else "", 0
+        name = operands[0] if operands else "-"
+        if name == "-":
+            text, shown = self._stdin_text() or "", '"-"'
+        else:
+            text, error = self._open("crontab", name)
+            if error:
+                return err(f"{name}: No such file or directory\n"), 1
+            shown = f'"{name}"'
+        problem = _bad_table(text)
+        if problem:
+            return err(f"{shown}:{problem[0]}: bad {problem[1]}\nerrors in crontab file, can't install.\n"), 1
+        if text and not text.endswith("\n"):
+            return err(f"new crontab file is missing newline before EOF, can't install.\n"), 1
+        when = hostfacts.local_now(self.identity).strftime("%a %b %e %H:%M:%S %Y")
+        text = (f"{_CRONTAB_MARK}# ({name} installed on {when})\n"
+                "# (Cron version -- $Id: crontab.c,v 2.13 1994/01/17 03:20:37 vixie Exp $)\n") + text
+        # Persistence is what an analyst most wants to see, so it is kept
+        # like a file the visitor wrote.
+        shell.write_content(path, text.encode("utf-8", "surrogateescape"), False, "crontab")
+        kept = shell.attributes_of(path)
+        kept.mode, kept.group = 0o600, "crontab"
         return "", 0
 
     # -- interpreters and editors ------------------------------------------
@@ -922,7 +1117,7 @@ class SystemCommands:
         return "", 0
 
     def _cmd_mysql(self, args, shell, username, is_root):
-        user = "root"
+        user = "root" if is_root else username or "user"
         for index, arg in enumerate(args):
             if arg == "-u" and index + 1 < len(args):
                 user = args[index + 1]
@@ -949,12 +1144,46 @@ class SystemCommands:
         return "0\n", 0
 
     def _cmd_modprobe(self, args, shell, username, is_root):
-        return ("", 0) if is_root else ("modprobe: ERROR: could not insert module: Operation not permitted\n", 1)
+        return kernel_modules.modprobe(args, shell, self.identity, is_root)
+
+    def _cmd_insmod(self, args, shell, username, is_root):
+        return kernel_modules.insmod(args, shell, self.fs, is_root)
+
+    def _cmd_rmmod(self, args, shell, username, is_root):
+        return kernel_modules.rmmod(args, shell, is_root)
+
+    def _cmd_modinfo(self, args, shell, username, is_root):
+        return kernel_modules.modinfo(args, self.identity, self.fs, shell.cwd)
+
+    def _cmd_init(self, args, shell, username, is_root):
+        """``init 6``. Asked for any other level, it changes nothing here."""
+        return self._power([], shell, username, is_root) if args[:1] in (["0"], ["6"]) else ("", 0)
+
+    _cmd_telinit = _cmd_init
+
+    def _cmd_shutdown(self, args, shell, username, is_root):
+        operands = [a for a in args if not a.startswith("-") or a == "-"]
+        flags = "".join(a[1:] for a in args if re.fullmatch(r"-[a-zA-Z]+", a))
+        when = operands[0] if operands else "+1"
+        if "c" in flags or not is_root or when in ("now", "+0"):
+            return ("", 0) if "c" in flags and is_root else self._power(args, shell, username, is_root)
+        clock = re.fullmatch(r"(\d{1,2}):(\d\d)", when)
+        if clock is None and not re.fullmatch(r"\+?\d{1,6}", when):
+            return err(f"Failed to parse time specification: {when}\n"), 1
+        now = self._now().astimezone(self._tz())
+        if clock:
+            at = now.replace(hour=int(clock[1]) % 24, minute=int(clock[2]) % 60, second=0)
+            at += timedelta(days=at <= now)
+        else:
+            at = now + timedelta(minutes=int(when.lstrip("+")))
+        does = "Reboot" if "r" in flags else "Shutdown"
+        return err(f"{does} scheduled for {at:%a %Y-%m-%d %H:%M:%S %Z}, use 'shutdown -c' to cancel.\n"), 0
 
     def _power(self, args, shell, username, is_root):
-        # A reboot that never happens would be noticed; refusing it is not.
+        """Down, and up again by the visitor's next login; see ``returning``."""
         if not is_root:
-            return "Failed to set wall message, ignoring: Interactive authentication required.\nFailed to reboot system via logind: Interactive authentication required.\n", 1
+            return err("Failed to set wall message, ignoring: Interactive authentication required.\nFailed to reboot system via logind: Interactive authentication required.\n"), 1
+        shell.rebooting = True
         return "", 0
 
-    _cmd_reboot = _cmd_shutdown = _cmd_halt = _cmd_poweroff = _power
+    _cmd_reboot = _cmd_halt = _cmd_poweroff = _power

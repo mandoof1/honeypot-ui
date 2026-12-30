@@ -193,7 +193,7 @@ def reanalyze_row(session: HoneypotSession, rescale_anomaly_before: Optional[dat
     score = verdicts.severity_score(
         final["category"], final["confidence"],
         nlp_result.get("detected_intents"), nlp_result.get("critical_tools"),
-        anomalous=False,
+        anomalous=False, everyday=rules.everyday,
     )
     honeytoken = honeytoken_signal(data)
     agent = ai_agent_signal(data)

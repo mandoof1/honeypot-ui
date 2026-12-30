@@ -36,9 +36,25 @@ def test_secret_query_values_are_masked():
     assert "user=admin" in summary and "x=1" in summary
 
 
-def test_shell_summaries_are_unchanged():
-    commands = ["uname -a", "echo 'root:toor' | chpasswd"]
-    assert summarise_commands(commands, "ssh") == "uname -a echo 'root:toor' | chpasswd"
+def test_shell_summaries_keep_everything_but_the_passwords():
+    commands = [
+        "uname -a", "echo 'root:toor99' | chpasswd", "mysql -u root -pHunter2 -e 'show tables'", "curl -u joe:tops3cret http://203.0.113.9/",
+        "chpasswd <<< admin:NewPass123", "echo -e 'Pw123456\nPw123456' | passwd root", "echo S3same | sudo -S id", "sshpass -p Winter24 ssh a@10.0.0.4",
+        "cat /etc/passwd | wc -l",
+    ]
+    summary = summarise_commands(commands, "ssh")
+    for secret in ("toor99", "Hunter2", "tops3cret", "NewPass123", "Pw123456", "S3same", "Winter24"):
+        assert secret not in summary
+    for kept in ("uname -a", "root:", "| chpasswd", "show tables", "http://203.0.113.9/", "a@10.0.0.4", "cat /etc/passwd | wc -l"):
+        assert kept in summary
+
+
+def test_a_long_session_costs_little_to_summarise():
+    import time
+
+    began = time.perf_counter()
+    summary = summarise_commands(["a=" * 5000, "echo " + "x" * 300_000, "-p " * 100_000] * 40, "ssh")
+    assert len(summary) == 10_000 and time.perf_counter() - began < 1
 
 
 def test_rebuild_summary_cleans_a_stored_row():

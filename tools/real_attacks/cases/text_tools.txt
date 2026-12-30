@@ -1,0 +1,149 @@
+printf 'hello world\nabc' | od
+printf 'hello world\nabc' | od -c
+printf 'hello world\nabc' | od -An -tx1
+printf 'hello world\nabc' | od -t x1z
+printf 'hello world\nabc' | od -x
+printf 'hello world\nabc' | od -A x -t x1 -v
+printf 'hello world\nabc' | od -b
+printf 'hello world\nabc' | od -An -N2 -i
+printf 'hello world\nabc' | od -An -tu4 -N4
+printf 'hello world\nabc' | od -d
+printf 'hello world\nabc' | od -a
+printf 'hello world\nabc' | od -t x1 -t c
+printf 'hello world\nabc' | od -t x4
+head -c 100 /dev/zero | od
+printf 'hello world 12345\nabc' | xxd
+printf 'hello world 12345\nabc' | xxd -p
+printf 'hello world 12345\nabc' | xxd -u -l 5
+printf 'hello world 12345\nabc' | xxd -b
+printf 'hello world 12345\nabc' | xxd -c 8 -g 1
+printf 'hello world 12345\nabc' | xxd -i
+printf 'hello' > /tmp/a; xxd -i /tmp/a
+printf 'hello world 12345\nabc' | xxd | xxd -r
+echo 68656c6c6f | xxd -r -p
+printf 'hello world 12345\nabc' | hexdump
+printf 'hello world 12345\nabc' | hexdump -C
+printf 'hello' | hexdump -e '16/1 "%02x"'
+printf 'hello' | hexdump -ve '1/1 "%.2x"'
+hexdump /nope
+od /nope
+xxd /nope
+printf 'a\nb\nc\n' > /tmp/a; printf 'a\nx\nc\nd\n' > /tmp/b; diff /tmp/a /tmp/b
+printf 'a\nb\nc\n' > /tmp/a; printf 'a\nc\n' > /tmp/b; diff /tmp/a /tmp/b; diff -q /tmp/a /tmp/b
+printf 'a\nb\n' > /tmp/a; printf 'a\nb' > /tmp/b; diff /tmp/a /tmp/b
+diff /tmp/a
+diff /nope /etc/hostname
+diff
+printf 'a\nb\nc\n' > /tmp/a; printf 'a\nx\nc\nd\n' > /tmp/b; cmp /tmp/a /tmp/b
+printf 'a\nb\nc\n' > /tmp/a; printf 'a\nb\n' > /tmp/b; cmp /tmp/a /tmp/b
+printf 'a\nb\nc\n' > /tmp/a; printf 'a\nx\nc\n' > /tmp/b; cmp -l /tmp/a /tmp/b; cmp -s /tmp/a /tmp/b; echo $?
+cmp
+cmp /nope /etc/hostname
+printf 'a\nb\nc\n' > /tmp/a; printf 'b\nc\nd\n' > /tmp/b; comm /tmp/a /tmp/b; comm -12 /tmp/a /tmp/b; comm -3 /tmp/a /tmp/b
+comm /tmp/a
+printf '1\n2\n3\n' | paste -sd,
+printf '1\n2\n3\n4\n' | paste - -
+printf '1\n2\n3\n' | paste -d: - -
+seq 3 > /tmp/a; seq 4 5 > /tmp/b; paste /tmp/a /tmp/b
+printf 'a 1\nb 2\n' > /tmp/a; printf 'a x\nb y\n' > /tmp/b; join /tmp/a /tmp/b
+echo abcdefghij | fold -w 4
+echo 'the quick brown fox' | fold -s -w 10
+printf 'a\tb\n' | expand -t 4
+printf 'a b\nb c\n' | tsort
+yes | head -3
+yes no | head -2
+printf 'a b\nccc d\n' | column -t
+printf 'a:b\nccc:d\n' | column -t -s:
+factor 360 97 1
+factor x
+echo hello | openssl base64
+echo aGVsbG8K | openssl base64 -d
+echo aGVsbG8K | openssl enc -base64 -d
+echo hello | openssl md5
+echo hello | openssl dgst -sha256
+echo hello > /tmp/a; openssl md5 /tmp/a; openssl dgst -sha1 /tmp/a
+openssl version
+openssl nosuch
+echo hello | cksum
+echo hello | gzip | zcat
+echo hello | zcat
+zcat /nope
+mktemp /tmp/ab
+mktemp /nope/XXXXXX | wc -l
+mktemp -d | wc -c
+getconf PAGESIZE; getconf NOPE
+shuf -i 1-5 | sort -n | tr -d '\n'
+shuf -i 5-1
+install -m 755 /etc/hostname /tmp/h; ls -l /tmp/h | cut -c1-10
+install
+nl /etc/issue
+rev <<< abc
+seq 1 2 9 | tr '\n' ' '
+seq -s, 5
+seq -w 8 10
+seq 3 1
+seq 1.5 3
+seq
+base64 <<< 'hello there friend how are you today my good old pal of mine ok'
+echo '!!!' | base64 -d
+echo aGVsbG8 | base64 -d
+base64 -w0 /etc/host.conf | wc -c
+sort -u <<< $'b\na\nb'
+sort -k2 -n <<< $'a 10\nb 9'
+sort -t: -k3 -nr <<< $'a:1:5\nb:2:50'
+sort -rn <<< $'1\n10\n9'
+sort /nope
+uniq -c <<< $'a\na\nb'
+uniq -d <<< $'a\na\nb'
+cut -d: -f1,3 <<< a:b:c
+cut -c1-3 <<< abcdef
+cut -f2 <<< abc
+tr a-z A-Z <<< hello
+tr -d '\n' <<< hello
+tr -s ' ' <<< 'a   b'
+tr
+head -n 2 <<< $'a\nb\nc'
+head -2 <<< $'a\nb\nc'
+head -n -1 <<< $'a\nb\nc'
+tail -n 1 <<< $'a\nb\nc'
+tail -n +2 <<< $'a\nb\nc'
+tail -c 3 <<< abcdef
+head -c 3 /nope
+tail /nope
+head -1 /etc/issue /etc/hostname | head -1
+wc -c <<< abc
+wc /nope
+sed -n 2p <<< $'a\nb'
+sed 's/a/b/g' <<< banana
+sed -e 1d -e 's/b/X/' <<< $'a\nb'
+sed 's/\(a\)\(b\)/\2\1/' <<< ab
+sed -E 's/(a)(b)/\2\1/' <<< ab
+sed '/b/d' <<< $'a\nb'
+sed '$d' <<< $'a\nb'
+sed -n '$=' <<< $'a\nb'
+sed 'y/abc/xyz/' <<< cab
+sed 's/a'
+sed
+sed p /nope
+grep -c a <<< $'a\nb\na'
+grep -v a <<< $'a\nb'
+grep -n b <<< $'a\nb'
+grep -o '[0-9]*' <<< 'a12b3'
+grep -E 'a|b' <<< b
+grep -q x <<< y; echo $?
+grep -i A <<< a
+grep -A1 a <<< $'a\nb\nc'
+grep -w foo <<< 'foobar foo'
+grep x /etc /nope
+grep -P '\d+' <<< a1
+grep -F a.b <<< 'a.b axb'
+tee /nope/x <<< a
+tee /tmp/t <<< a; cat /tmp/t
+expr 5 / 0
+expr a
+expr length hello
+expr substr hello 2 3
+expr 3 \> 2
+expr 2 + a
+basename /a/b.c .c; dirname /a/b.c; dirname x
+basename

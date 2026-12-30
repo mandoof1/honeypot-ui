@@ -8,17 +8,31 @@ does not fail, it just quietly stops learning anything.
 
 import os
 import sys
+import tempfile
 
+import pytest
 import pytest_asyncio
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 
-import pytest  # noqa: E402
+# One host for every run, and nobody's captures. The suite used to read the
+# identity stored under ./data, or draw a new one where there was none, and
+# what it then found depended on the machine it ran on. Set the variable to
+# run it as another host.
+_CAPTURES = tempfile.TemporaryDirectory(prefix="honeypot-tests-")
+os.environ.setdefault("HONEYPOT_IDENTITY_SEED", "4611686018427387905")
+os.environ["HONEYPOT_CAPTURE_DIR"] = os.path.join(_CAPTURES.name, "sessions")
+os.environ["HONEYPOT_FILE_CAPTURE_DIR"] = os.path.join(_CAPTURES.name, "uploads")
 
+from honeypot.core import modes  # noqa: E402
 from honeypot.core.session import session_manager  # noqa: E402
 from honeypot.core.shell_state import shell_states  # noqa: E402
 from honeypot.security.rate_limiter import rate_limiter  # noqa: E402
+
+
+# An emulated command that fails is hidden from a visitor, not from a test.
+modes.STRICT = True
 
 
 @pytest.fixture(autouse=True)
@@ -28,6 +42,21 @@ def _fresh_rate_limiter():
     rate_limiter.reset()
     yield
     rate_limiter.reset()
+
+
+@pytest.fixture(autouse=True)
+def _nobody_has_been_here():
+    """Every test's visitor has the same address, and what one leaves on the
+    machine would be there for the next (honeypot/core/returning.py)."""
+    from honeypot.core import webroot
+    from honeypot.core.returning import returning
+    from honeypot.core.turns import turns
+
+    for forget in (shell_states.clear, returning.reset, turns.reset, webroot.forget):
+        forget()
+    yield
+    for forget in (returning.reset, turns.reset, webroot.forget):
+        forget()
 
 
 @pytest_asyncio.fixture

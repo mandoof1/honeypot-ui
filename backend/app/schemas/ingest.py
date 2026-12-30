@@ -41,7 +41,7 @@ MAX_TRANSCRIPT_ENTRIES = 1000
 MAX_CREDENTIALS = 500
 MAX_EVENTS = 500
 MAX_PACKETS = 5000
-MAX_UPLOADS = 64
+MAX_UPLOADS = 128
 
 # Text caps, in characters.
 MAX_COMMAND_CHARS = 262_144       # the SSH emulator's own line limit
@@ -304,6 +304,18 @@ class UploadIn(_Passthrough):
         return value if isinstance(value, str) else None
 
 
+class TypedCredentialIn(CredentialIn):
+    """A password typed into a program inside the shell: ``ssh``, ``passwd``."""
+
+    program: str = ""
+    target: str = ""
+
+    @field_validator("program", "target", mode="before")
+    @classmethod
+    def _where(cls, value):
+        return "" if value is None else _text(value, 253, "typed credential")
+
+
 class EventIn(_Passthrough):
     """A network event. ``event_type`` is open: new kinds pass through."""
 
@@ -349,6 +361,7 @@ class SessionIngest(_Passthrough):
     error_rate: float = 0.0
     transcript: List[TranscriptEntryIn] = []
     credentials: List[CredentialIn] = []
+    typed_credentials: List[TypedCredentialIn] = []
     keystroke_count: int = 0
     flow: Optional[Dict[str, Any]] = None
     events: List[EventIn] = []
@@ -430,6 +443,11 @@ class SessionIngest(_Passthrough):
     @classmethod
     def _transcript(cls, value):
         return _objects(_list(value, MAX_TRANSCRIPT_ENTRIES, "transcript"))
+
+    @field_validator("typed_credentials", mode="before")
+    @classmethod
+    def _typed_credentials(cls, value):
+        return _objects(_list(value, MAX_CREDENTIALS, "typed_credentials"))
 
     @field_validator("credentials", mode="before")
     @classmethod

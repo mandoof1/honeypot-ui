@@ -161,7 +161,7 @@ class TestReportEscaping:
 
         bundle = report_generator.generate_stix_report(
             {"attacker_ip": "1.2.3.4", "session_uuid": "s"},
-            {"category": "recon", "detected_tools": ["it's"], "mitre": {}},
+            {"category": "recon", "iocs": [{"type": "filename", "value": "it's"}], "mitre": {}},
         )
         parsed = json.loads(bundle)
         patterns = [

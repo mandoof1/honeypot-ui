@@ -1,0 +1,129 @@
+printf 'a\nb\nc\nab\n' > /tmp/f; sed -i '/b/d' /tmp/f; cat /tmp/f
+printf 'a\nb\n' > /tmp/f; sed -i.bak 's/a/X/' /tmp/f; cat /tmp/f /tmp/f.bak
+printf 'a\nb\n' > /tmp/f; sed -i '1i top' /tmp/f; sed -i '$a end' /tmp/f; cat /tmp/f
+printf 'a\nb\nc\n' | sed -n '2,3p'
+printf 'a\nb\nc\n' | sed -n '/a/,/b/p'
+printf 'a\nb\nc\n' | sed '2,$d'
+printf 'a\nb\nc\n' | sed '2!d'
+printf 'a\nb\nc\nd\n' | sed -n '1~2p'
+printf 'a\nb\nc\nd\n' | sed -n '2,+1p'
+printf 'a\nb\nc\n' | sed '2q'
+printf 'a\nb\nc\n' | sed '/b/{s/b/B/;p}'
+printf 'a\nb\nc\n' | sed '2a\hello'
+printf 'a\nb\nc\n' | sed '2a hello there'
+printf 'a\nb\nc\n' | sed '2i\  hello'
+printf 'a\nb\nc\n' | sed '2c changed'
+printf 'a\nb\nc\n' | sed 'N;s/\n/,/'
+printf 'a\nb\nc\n' | sed ':a;N;$!ba;s/\n/,/g'
+printf 'a\nb\nc\n' | sed -n '$!{h;d};H;x;p'
+printf 'a\nb\nc\n' | sed '1!G;h;$!d'
+printf 'a\nb\n' | sed G
+printf 'a\nb\n' | sed =
+printf 'a b c\n' | sed 's/ /\n/g'
+printf 'a b c\n' | sed 's/ /_/2'
+printf 'a a a\n' | sed 's/a/b/2g'
+printf 'Hello\n' | sed 's/hello/x/I'
+printf 'Hello\n' | sed 's/hello/x/i'
+printf 'a/b\n' | sed 's|/|-|'
+printf 'a/b\n' | sed 's#a/#&&#'
+printf 'abc\n' | sed 's/\(.\)\(.\)/\2\1/'
+printf 'abc\n' | sed -r 's/(.)(.)/\2\1/'
+printf 'abc\n' | sed 's/b/[&]/;s/c/\&/'
+printf 'hello world\n' | sed 's/\w\+/\U&/'
+printf 'hello world\n' | sed 's/\b\(.\)/\u\1/g'
+printf 'HELLO\n' | sed 's/.*/\L&/'
+printf 'a\nb\n' | sed -n 's/a/x/p'
+printf 'a\nb\n' | sed 's/a/x/w /tmp/w'; cat /tmp/w
+printf 'a\n\nb\n' | sed '/^$/d'
+printf '  a  \n' | sed 's/^[ \t]*//;s/[ \t]*$//'
+printf 'a\nb\n' | sed -e 's/a/1/' -e 's/b/2/'
+printf 'a\nb\nc\n' | sed '1d;$d'
+printf 'a\nb' | sed 's/b/c/'
+printf 'a\nb\nc\nd\n' | sed 'n;d'
+printf 'a\nb\n' | sed '2r /etc/hostname' | head -2
+printf 'a\tb\n' | sed -n l
+printf 'aXbXc\n' | sed 's/X.*//'
+printf 'k=v\n' | sed 's/^k=.*/k=new/'
+printf 'a\n' | sed 's/a/b/;s/b/c/;t;s/c/d/'
+printf 'a\nb\n' | sed 's/a/'
+printf 'a\nb\n' | sed 'k'
+printf 'a\nb\n' | sed '1,'
+printf 'a\nb\n' | sed '/a'
+printf 'a\nb\n' | sed '{p'
+printf 'a\nb\n' | sed 'p}'
+printf 'a\nb\n' | sed 'y/ab/x/'
+printf 'a\nb\n' | sed 's/a/b/k'
+printf 'a\nb\n' | sed 's/\(a/b/'
+printf 'a\nb\n' | sed 's/a/\1/'
+printf 'a\nb\n' | sed 'b x'
+printf 'a\nb\n' | sed 'px'
+printf 'a\nb\n' | sed 3
+sed -i s/a/b/ /nope
+sed -i s/a/b/
+sed s/a/b/ /etc
+sed -n
+sed -Z p
+sed -s -n 1p /etc/hostname /etc/issue | wc -l
+sed --expression=p --quiet <<< a
+printf 'one two\n' | sed 's/\s.*$//'
+printf '1.2.3.4\n' | sed 's/\./_/g'
+printf 'a\nb\nc\n' | sed '0,/a/d'
+printf 'a\nb\nc\n' | sed '2,1p'
+printf 'a\nb\nc\n' | sed -n '/b/='
+printf 'a\nb\nc\n' | sed '/b/,$ s/^/#/'
+printf 'a,b,c\n' | sed 'y/,/\n/'
+printf 'x\n' | sed 's/x/a\tb/'
+printf 'x\n' | sed '1i\\tb'
+printf 'aaa\n' | sed 's/a*/x/g'
+printf 'baaac\n' | sed 's/a*/x/g'
+printf 'abc\n' | sed 's/x*/-/g'
+printf 'a\nb\nc\n' | sed '$!N;P;D'
+printf 'a\na\nb\n' | sed '$!N;/^\(.*\)\n\1$/!P;D'
+printf 'a # c\nb\n' | sed 's/#.*//' # comment
+printf 'a\n' | sed '#n
+p'
+printf 'a\nb\n' | sed '1{/a/!d;s/a/z/}'
+printf 'a\nb\nc\n' | grep -A1 b
+printf 'a\nb\nc\n' | grep -B1 -n b
+printf 'a\nb\nc\nd\ne\nb\n' | grep -C1 b
+printf 'a\nb\nc\nd\ne\nb\n' | grep -A0 b
+printf 'a1b22\n' | grep -oE '[0-9]+'
+printf 'a1b22\n' | grep -no '[0-9]'
+printf 'a1b22\n' | grep -oP '\d+(?=b)'
+printf 'k: v w\n' | grep -oP 'k: \K\S+'
+printf 'a\nab\n' | grep -x a
+printf 'a\nab\n' | grep -L a -
+printf 'a\nab\n' | grep -l a
+printf 'a\nb\n' | grep -e a -e b
+printf 'a\nb\n' > /tmp/p; printf 'xa\nc\n' | grep -f /tmp/p
+printf 'a.b\naxb\n' | grep 'a\.b'
+printf 'ab\n' | grep '\(a\)b'
+printf 'abab\n' | grep -E '(ab)\1'
+printf 'a\n' | grep '['
+printf 'a\n' | grep -E '('
+printf 'a\n' | grep -E '*a'
+printf 'a\n' | grep '*a'
+printf 'a+b\n' | grep 'a+b'
+printf 'a\nB\n' | grep -vi b
+printf 'a\0b\n' | grep a
+printf 'a\0b\n' | grep -a a | od -c
+printf 'a\n' | grep -Z a
+printf 'a b\n' | grep -E '^a\s+b$'
+printf 'aaa\n' | grep -E 'a{2}' 
+printf 'a\n' | grep -m1 a
+printf 'a\n' | grep -c x
+printf 'a\n' | grep ''
+printf 'word\n' | grep '\<word\>'
+printf 'word\n' | grep '[[:alpha:]]'
+printf 'a\nb\n' > /tmp/x; printf 'b\n' > /tmp/y; grep b /tmp/x /tmp/y; grep -h b /tmp/x /tmp/y; grep -c b /tmp/x /tmp/y; grep -l a /tmp/x /tmp/y; grep -rn b /tmp | sort
+egrep 'a|b' <<< a; fgrep . <<< a.; zgrep x /nope
+printf 'a\nb\nc\n' | head -n -1
+printf 'a\nb\nc\n' | head -c -2
+printf 'a\nb\nc\n' | tail -n -1
+printf 'a\nb\nc\n' | tail -c +3
+printf 'a\nb\nc\n' | head -n x
+printf 'a\nb\nc\n' | tail -1
+printf 'a\nb\nc\n' | tail +2
+printf 'a\n' | tee -a /tmp/t /tmp/u; cat /tmp/t /tmp/u
+printf 'a\n' | tee /nope/x /tmp/ok; echo $?; cat /tmp/ok
+echo a > /tmp/r; echo b | tee /tmp/r > /dev/null; cat /tmp/r

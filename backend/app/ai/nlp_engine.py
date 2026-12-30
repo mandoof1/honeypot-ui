@@ -17,6 +17,7 @@ a clean bill.
 from __future__ import annotations
 
 import bisect
+import fnmatch
 import ipaddress
 import json
 import logging
@@ -33,6 +34,7 @@ from app.ai.deobfuscate import Result as DecodeResult
 from app.ai.deobfuscate import deobfuscate
 from app.ai.rules import BENIGN, EXPLOIT, RECON, STAGE_RANK, Finding
 from app.ai.shell_parse import Command, ShellSession, parse_line, select_lines
+from app.core import urls
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -49,14 +51,34 @@ WEB_ATTACK_SIGNATURES = {
         r"|;\s?drop\stable|sleep\(\d|benchmark\(|waitfor\sdelay|pg_sleep\(|information_schema\.)"
     ),
     "xss": r"(?:<script|%3cscript|onerror\s?=|onerror%3d|javascript:|<svg[^>]{0,200}onload)",
-    "path_traversal": r"(?:\.\./\.\.|\.\.%2f|\.\.\\|/etc/passwd|/etc/shadow|%2fetc%2f|\.\.%252f)",
+    "path_traversal": r"(?:\.\./\.\.|\.\.%2f|\.\.\\|/etc/(?:passwd|shadow)(?!-?\w)|%2fetc%2f|\.\.%252f)",
     "log4shell": r"(?:\$\{jndi:|%24%7bjndi|\$\{\$\{|\$\{(?:lower|upper|env|sys|date):)",
     "command_injection": (
         r"(?:;\s?(?:id|whoami|uname|cat|ls|wget|curl|nc|bash|sh)\b|\|\s?(?:bash|sh)\b"
         r"|\$\([^)\n]{1,200}\)|/dev/tcp/|%60|`[^`\n]{1,80}`)"
     ),
     "lfi_rfi": r"(?:php://(?:filter|input)|data://text|expect://|/proc/self/environ)",
-    "webshell": r"(?:<\?php|eval\(\$_(?:get|post|request|server)|system\(\$_|passthru\(|assert\(\$_|\bcmd=|shell_exec\()",
+    "webshell": r"(?:<\?php|eval\(\$_(?:get|post|request|server)|system\(\$_|passthru\(|assert\(\$_|\bcmd=|shell_exec\("
+        # A page that runs code, put on the server or sent to it.
+        r"|^put /[^\s?]{1,200}\.(?:jspx?|jspf|php\d?|phtml|aspx?|war|cgi)(?:[/?\s]|$)|<%[^>]{0,400}(?:request\.|exec\(|eval\())",
+    # Code for the language the application is written in: Java and the
+    # expression languages on top of it (OGNL, SpEL, Groovy, Velocity),
+    # JavaScript, Python, and template engines.
+    "code_injection": (
+        r"(?:java\.lang\.(?:runtime\b|processbuilder)|\bgetruntime\(\)|\bnew\s{1,4}processbuilder\b|@org\.apache\.struts2"
+        r"|[%$]\{\s{0,4}\(?\s{0,4}[#@]\w|#_memberaccess|class\.module\.classloader|javax\.(?:script|naming)\.|\bxwork\."
+        r"|\.execute\(\)\s{0,4}\.\s{0,4}text\b|freemarker\.template\.utility|child_process|process\.mainmodule|__proto__"
+        r"|constructor\.constructor|\b__import__\(|\bos\.(?:popen|system)\(|\bsubprocess\.(?:popen|run|call|check_output)\("
+        r"|\{\{[^{}\n]{0,120}(?:__class__|__globals__|\d\s?\*\s?\d)|phar://|\binvokefunction&|\bcall_user_func_array\b)"
+    ),
+    # Requests that make a known product run something, when they carry it.
+    # Asked for with GET they are a probe, below.
+    "exploit_endpoint": (
+        r"^(?:post|put) /(?:mgmt/tm/util/bash|script(?:text)?(?:[/?\s]|$)|_ignition/execute-solution|functionrouter|gponform/diag_form"
+        r"|ctrlt/deviceupgrade|picsdesc\.xml|wanipcn\.xml|(?:v[\d.]{1,8}/)?containers/create|ws/v1/cluster/apps|wls-wsat/"
+        r"|_async/asyncresponseservice|template/aui/text-inline\.vm|[^\s?]{0,120}/eval-stdin\.php|ssl-vpn/hipreport\.esp"
+        r"|[^\s?]{0,40}boaform/admin/formping|goform/(?:set_|execcommand|formwsc|ping)|rest/v1/guest-accounts/confirm|api/v1/totp/)"
+    ),
     "ssrf": r"(?:169\.254\.169\.254|metadata\.google\.internal|/latest/meta-data/)",
     # A shell function definition where a header or a path should be: the
     # Shellshock prefix. It arrives in the User-Agent as often as anywhere.
@@ -68,7 +90,9 @@ WEB_ATTACK_SIGNATURES = {
     "sensitive_path_probe": (
         r"(?:/\.env\b|/\.git/|/\.aws/|/\.ssh/|/\.ds_store\b|/server-status\b|/manager/html\b"
         r"|/phpmyadmin\b|/wp-login\.php\b|/xmlrpc\.php\b|/actuator(?:/|\b)"
-        r"|\.(?:bak|old|swp)(?:\s|\?|$)|/backup\.(?:zip|sql|tar|tgz)\b|/cgi-bin/)"
+        r"|\.(?:bak|old|swp)(?:\s|\?|$)|/backup\.(?:zip|sql|tar|tgz)\b|/cgi-bin/"
+        r"|/mgmt/tm/|/_ignition/|/functionrouter\b|/gponform/|/hnap1\b|/wls-wsat/|/containers/json\b|/eval-stdin\.php"
+        r"|/geoserver/|/solr/admin/|/boaform/|/jenkins/|/v2/_catalog\b|/owa/auth/|/telescope/requests\b)"
     ),
 }
 
@@ -80,6 +104,8 @@ WEB_ATTACK_CATEGORY = {
     "log4shell": "exploitation",
     "lfi_rfi": "exploitation",
     "webshell": "exploitation",
+    "code_injection": "exploitation",
+    "exploit_endpoint": "exploitation",
     "ssrf": "exploitation",
     "shellshock": "exploitation",
     "path_traversal": "reconnaissance",
@@ -87,7 +113,7 @@ WEB_ATTACK_CATEGORY = {
 }
 
 _WEB_PATTERNS = {
-    name: re.compile(pattern, re.IGNORECASE) for name, pattern in WEB_ATTACK_SIGNATURES.items()
+    name: re.compile(pattern, re.IGNORECASE | re.MULTILINE) for name, pattern in WEB_ATTACK_SIGNATURES.items()
 }
 
 #: Protocols whose "commands" are HTTP request lines plus headers and bodies.
@@ -157,6 +183,7 @@ class Evidence:
             "line": self.line,
             "detail": self.detail[:200],
             "via": self.via,
+            "everyday": self.finding.everyday,
         }
 
 
@@ -224,6 +251,25 @@ def _signature_text(text: str) -> str:
     if collapsed not in variants:
         variants.append(collapsed)
     return "\n".join(variants)
+
+
+#: Parameters that hold what somebody typed into a search box.
+_SEARCH_PARAMETERS = re.compile(r"(?<=[?&])(?:q|query|search|keywords?|term)=([^&#\s]{1,400})", re.IGNORECASE)
+_BREAKS_OUT = re.compile(r"[;`<>'\"\n]|\$[({]|&&|\|\|")
+
+
+def _without_searches(request_line: str) -> str:
+    """A request line without the words somebody was looking for.
+
+    ``/search?q=curl http://a/b | sh`` is a question about a command. A value
+    that ends a string or a command first is an attack on the search itself,
+    and stays.
+    """
+    def kept(match: re.Match) -> str:
+        value = urllib.parse.unquote_plus(match[1])
+        return match[0] if _BREAKS_OUT.search(value) or not value[:1].isalnum() else match[0][: match.start(1) - match.start()]
+
+    return _SEARCH_PARAMETERS.sub(kept, request_line)
 
 
 def _form_values(text: str) -> Optional[List[str]]:
@@ -333,26 +379,11 @@ def web_input_is_unusual(text: str) -> bool:
     )
 
 
-def _trim_url(url: str) -> str:
-    """Drop punctuation that closed the sentence or bracket around a URL."""
-    while url:
-        last = url[-1]
-        if last in ".,;:!?'\"":
-            url = url[:-1]
-        elif last in ")]}" and url.count(last) > url.count({")": "(", "]": "[", "}": "{"}[last]):
-            # A closing bracket with no opener inside the URL belongs to the
-            # text around it: "$(curl http://x/a)" or "[ua: … http://x/a]".
-            url = url[:-1]
-        else:
-            break
-    return url
-
-
 def extract_urls(text: str) -> List[str]:
     seen: Set[str] = set()
     out: List[str] = []
     for match in _URL_PATTERN.finditer(text):
-        url = _trim_url(match.group())
+        url = urls.ended(match, text)
         if len(url) > 10 and url not in seen:
             seen.add(url)
             out.append(url)
@@ -400,7 +431,7 @@ class NLPEngine:
     #: Characters of a standalone payload that are analysed.
     MAX_PAYLOAD_CHARS = 16_384
     #: Evidence items returned per session.
-    MAX_EVIDENCE = 200
+    MAX_EVIDENCE_PER_KIND = 20
 
     def __init__(self):
         self.nlp = None
@@ -485,7 +516,8 @@ class NLPEngine:
         # Decode nested encodings, then judge what was inside them exactly
         # like a typed command. The expert interviews in section V.B.2 asked
         # for this: the outer command is deliberately unremarkable.
-        self._shell_evidence(parsed, evidence)
+        fetched: Set[str] = set()
+        self._shell_evidence(parsed, evidence, fetched)
 
         document = "\n".join(text for _, text in selected)
         decoded = deobfuscate(document)
@@ -502,7 +534,7 @@ class NLPEngine:
             for command in inner:
                 command.via = command.via or f"decoded {layer.encoding}"
             before = len(evidence)
-            self._shell_evidence(inner, evidence)
+            self._shell_evidence(inner, evidence, fetched)
             parsed.extend(inner)
             indicator_text.append(layer.decoded)
             # A web request carries base64 for ordinary reasons (tokens,
@@ -528,6 +560,7 @@ class NLPEngine:
         text = text[: self.MAX_REQUEST_CHARS]
         first_line, _, body = text.partition("\n")
         request_line, agent = split_user_agent(first_line)
+        judged_line = _without_searches(request_line)
 
         if agent:
             hit = _UA_TOOL_PATTERN.search(agent)
@@ -543,7 +576,7 @@ class NLPEngine:
                 f"{str(k)[:64]}: {str(v)[:512]}" for k, v in list(header_map.items())[:40]
             )
         haystack = _signature_text(
-            "\n".join(part for part in (request_line, agent, header_text, body) if part)[: self.MAX_REQUEST_CHARS]
+            "\n".join(part for part in (judged_line, agent, header_text, body) if part)[: self.MAX_REQUEST_CHARS]
         )
         for name, pattern in _WEB_PATTERNS.items():
             if pattern.search(haystack):
@@ -551,7 +584,7 @@ class NLPEngine:
                 finding = Finding(f"web:{name}", WEB_ATTACK_CATEGORY[name], "", name, "web_exploitation")
                 evidence.append(Evidence(finding, index, request_line[:160]))
 
-        return _command_fragments(request_line, body), f"{request_line}\n{body}"
+        return _command_fragments(judged_line, body), f"{request_line}\n{body}"
 
     @staticmethod
     def _line_starts(selected: List[Tuple[int, str]]) -> List[int]:
@@ -568,17 +601,21 @@ class NLPEngine:
         return selected[max(0, bisect.bisect_right(starts, offset) - 1)][0]
 
     @staticmethod
-    def _shell_evidence(parsed: List[Command], evidence: List[Evidence]) -> None:
-        for position, command in enumerate(parsed):
-            upstream = None
-            if command.pipe_in:
-                # The writing end of the pipe: the nearest earlier command of
-                # the same line and nesting that pipes out.
-                for earlier in reversed(parsed[max(0, position - 8) : position]):
-                    if earlier.line == command.line and earlier.depth == command.depth and earlier.pipe_out:
-                        upstream = earlier
-                        break
-            for finding in rules.findings_for(command, upstream):
+    def _shell_evidence(parsed: List[Command], evidence: List[Evidence], fetched: Set[str]) -> None:
+        """What each command is evidence of, and what they add up to.
+
+        A download is routine and so is running a script; running what was
+        just downloaded is how a payload is delivered.
+        """
+        for command in parsed:
+            findings = rules.findings_for(command)
+            saved = rules.saved_as(command)
+            if saved and len(fetched) < 256:
+                fetched.add(saved)
+            ran = rules.runs_file(command) if fetched else None
+            if ran and any(fnmatch.fnmatchcase(name, ran) for name in fetched):
+                findings.append(rules.DOWNLOAD_EXECUTE)
+            for finding in findings:
                 evidence.append(Evidence(finding, command.line, command.raw, command.via))
 
     def _result(
@@ -636,13 +673,28 @@ class NLPEngine:
             "is_obfuscated": obfuscated,
             # What the verdict rests on, one entry per finding, and the
             # recorded lines they came from (for the model stages' window).
-            "evidence": [item.as_dict() for item in evidence[: self.MAX_EVIDENCE]],
+            "evidence": [item.as_dict() for item in self._kept(evidence)],
             "flagged_lines": sorted({item.line for item in evidence if item.line >= 0}),
             "critical_tools": critical,
             # True when the session was longer than the rules read: silence
             # from a truncated read is not the same as a clean session.
             "truncated": truncated,
         }
+
+    def _kept(self, evidence: List[Evidence]) -> List[Evidence]:
+        """The evidence that is passed on: some of every kind.
+
+        Cutting the list at a length let two hundred ``id`` commands push out
+        whatever came after them.
+        """
+        counts: Dict[Tuple[str, bool], int] = {}
+        kept = []
+        for item in evidence:
+            kind = (item.finding.key, item.finding.everyday)
+            counts[kind] = counts.get(kind, 0) + 1
+            if counts[kind] <= self.MAX_EVIDENCE_PER_KIND:
+                kept.append(item)
+        return kept
 
     @staticmethod
     def _files(parsed: List[Command], requests: List[str]) -> List[str]:

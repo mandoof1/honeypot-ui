@@ -40,6 +40,9 @@ jobs:
       # its one dependency (asyncssh); its probes run against in-process
       # fake servers on loopback.
       - run: python -m pytest tools/fingerprint_audit/tests -q
+      # The tools that measure the decoy against public captures. Their data
+      # and the Ubuntu sandbox are not needed for these tests.
+      - run: python -m pytest tools/real_attacks/tests -q
 
   backend:
     name: Backend tests (SQLite)

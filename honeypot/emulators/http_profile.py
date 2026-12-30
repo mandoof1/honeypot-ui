@@ -28,11 +28,17 @@ A profile only formats. What to answer is decided in http.py.
 from __future__ import annotations
 
 import html
+import random
+import re
 import time
-from dataclasses import dataclass, field
+import zlib
+from dataclasses import dataclass, field, replace
 from email.utils import parsedate_to_datetime
 from typing import Optional
+from urllib.parse import quote
 
+from honeypot.core import hostfacts, package_files
+from honeypot.core.identity import get_identity
 from honeypot.emulators import bait
 
 #: Content types Ubuntu's Apache compresses (mods-available/deflate.conf),
@@ -60,6 +66,8 @@ class Reply:
     #: A static file's validators: modification time and entity tag.
     mtime: Optional[float] = None
     etag: Optional[str] = None
+    #: The body is compressed.
+    packed: bool = False
     #: The connection ends after this reply whatever the client asked for.
     close: bool = False
     #: The reason phrase, when it is not the server's own (a proxied answer).
@@ -98,7 +106,7 @@ def _split_host(host: str) -> tuple[str, str]:
         name, separator, port = host.rpartition(":")
         if not separator:
             name, port = host, ""
-    return name, port if port.isdigit() else ""
+    return name, port if port.isdecimal() else ""
 
 
 class ServerProfile:
@@ -173,9 +181,12 @@ class ServerProfile:
 
     # -- files ---------------------------------------------------------------
 
-    def static(self, name: str, body: bytes) -> Reply:
-        """A file served from disk, with the validators a file has."""
-        mtime = bait.stable_mtime(name)
+    def static(self, name: str, body: bytes, mtime: Optional[float] = None) -> Reply:
+        """A file served from disk, with the validators a file has.
+
+        ``mtime`` is when it was written; the host's own have theirs.
+        """
+        mtime = bait.stable_mtime(name) if mtime is None else mtime
         return Reply(
             200,
             body,
@@ -205,6 +216,63 @@ class ServerProfile:
         if not matched:
             return None
         return Reply(304, b"", kind="static", mtime=reply.mtime, etag=etag)
+
+    def part(self, reply: Reply, headers: dict[str, str]) -> Reply:
+        """Of a file, the part a ``Range`` header asks for."""
+        asked, size = headers.get("range", "").strip(), len(reply.body)
+        condition = headers.get("if-range", "").strip()
+        if (reply.kind != "static" or reply.status != 200 or not asked.lower().startswith("bytes=") or size == 0
+                or condition and condition not in (reply.etag, http_date(reply.mtime))):
+            return reply
+        ranges = []
+        for piece in asked[6:].split(",")[:32]:
+            match = re.fullmatch(r"\s*(\d*)\s*-\s*(\d*)\s*", piece[:64])
+            if match is None or match.groups() == ("", ""):
+                return self._unsatisfied(reply) if self.family == "nginx" else reply
+            first, last = match.groups()
+            if max(len(first), len(last)) > 18:
+                # More than fits their number: nginx refuses, Apache takes
+                # no notice of the header.
+                return self._unsatisfied(reply) if self.family == "nginx" else reply
+            begin = int(first) if first else max(0, size - int(last))
+            end = min(int(last) + 1, size) if first and last else size
+            if begin < end:
+                ranges.append((begin, end))
+        if not ranges:
+            return self._unsatisfied(reply)
+        if sum(end - begin for begin, end in ranges) > size and len(ranges) > 1:
+            return reply
+        if len(ranges) == 1:
+            begin, end = ranges[0]
+            return replace(reply, status=206, body=reply.body[begin:end],
+                           headers=[*reply.headers, ("Content-Range", f"bytes {begin}-{end - 1}/{size}")])
+        boundary = f"{random.randrange(10**9):020d}" if self.family == "nginx" else f"{random.randrange(16**13):013x}"
+        kind = f"Content-Type: {reply.content_type}\r\n" if reply.content_type else ""
+        body = b"".join(f"\r\n--{boundary}\r\n{kind}Content-Range: bytes {begin}-{end - 1}/{size}\r\n\r\n".encode() + reply.body[begin:end]
+                        for begin, end in ranges) + f"\r\n--{boundary}--\r\n".encode()
+        return replace(reply, status=206, body=body, content_type=f"multipart/byteranges; boundary={boundary}")
+
+    def _unsatisfied(self, reply: Reply) -> Reply:
+        refused = self.error(416)
+        refused.headers.append(("Content-Range", f"bytes */{len(reply.body)}"))
+        return refused
+
+    def packs(self, reply: Reply) -> bool:
+        """Whether this server compresses such a reply."""
+        raise NotImplementedError
+
+    def pack(self, reply: Reply, headers: dict[str, str], version: str) -> Reply:
+        """The reply compressed, for a client that takes it that way."""
+        offers = {name.strip().lower(): options.replace(" ", "") for name, _semicolon, options in (
+            part.partition(";") for part in headers.get("accept-encoding", "")[:512].split(","))}
+        if version != "HTTP/1.1" or offers.get("gzip", "q=0") in ("q=0", "q=0.0", "q=0.00", "q=0.000") or not self.packs(reply):
+            return reply
+        nginx = self.family == "nginx"
+        squeeze = zlib.compressobj(1 if nginx else -1, zlib.DEFLATED, -15, 8 if nginx else 9)
+        body = (b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03" + squeeze.compress(reply.body) + squeeze.flush()
+                + zlib.crc32(reply.body).to_bytes(4, "little") + len(reply.body).to_bytes(4, "little"))
+        etag = reply.etag and (f"W/{reply.etag}" if nginx else f'{reply.etag[:-1]}-gzip"')
+        return replace(reply, body=body, etag=etag, packed=True)
 
     @staticmethod
     def _finish(status_line: str, headers: list[tuple[str, str]], body: bytes) -> bytes:
@@ -275,22 +343,7 @@ class ApacheProfile(ServerProfile):
         return f'"{size:x}-{int(mtime) * 1_000_000 + microseconds:x}"'
 
     def root_page(self) -> tuple[str, bytes]:
-        page = (
-            "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" "
-            "\"http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd\">\n"
-            '<html xmlns="http://www.w3.org/1999/xhtml">\n  <head>\n'
-            '    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />\n'
-            "    <title>Apache2 Ubuntu Default Page: It works</title>\n  </head>\n"
-            "  <body>\n    <div class=\"main_page\">\n"
-            "      <div class=\"page_header\">\n"
-            "        <span class=\"floating_element\">Apache2 Ubuntu Default Page</span>\n"
-            "      </div>\n      <div class=\"content_section\">\n"
-            "        <h1>It works!</h1>\n"
-            "        <p>This is the default welcome page used to test the correct "
-            "operation of the Apache2 server after installation on Ubuntu systems.</p>\n"
-            "      </div>\n    </div>\n  </body>\n</html>\n"
-        )
-        return "index.html", page.encode()
+        return "index.html", package_files.apache_page()
 
     def _address(self, host: str) -> str:
         """The signature line, naming the host and port the client asked for.
@@ -311,6 +364,8 @@ class ApacheProfile(ServerProfile):
     def _message(self, status: int, method: str, note: str) -> str:
         method = html.escape(method[:32])
         extra = self._NOTES.get(note, "")
+        if status == 301:
+            return f'<p>The document has moved <a href="{html.escape(note)}">here</a>.</p>\n'
         if status == 400:
             return (
                 "<p>Your browser sent a request that this server could not understand.<br />\n"
@@ -339,6 +394,12 @@ class ApacheProfile(ServerProfile):
             return (
                 "<p>The requested URL's length exceeds the capacity\n"
                 "limit for this server.<br />\n</p>\n"
+            )
+        if status == 416:
+            return (
+                "<p>None of the range-specifier values in the Range\n"
+                "request-header field overlap the current extent\n"
+                "of the selected resource.</p>\n"
             )
         if status == 501:
             # Two spaces after the method: that is what Apache 2.4.41 sends
@@ -388,6 +449,37 @@ class ApacheProfile(ServerProfile):
             close=self.drops_connection(status),
         )
 
+    def packs(self, reply: Reply) -> bool:
+        # Its own error pages skip the filters.
+        return (reply.kind in ("static", "dynamic") and reply.status == 200 and bool(reply.body)
+                and _media_type(reply.content_type) in _APACHE_DEFLATE_TYPES)
+
+    def listing(self, path: str, rows, host: str) -> Reply:
+        """The page mod_autoindex makes of a directory, as Ubuntu sets it up."""
+        def row(icon: str, alt: str, link: str, shown: str, when: str, size: str) -> str:
+            pad = " " * max(0, 23 - len(shown))
+            return (f'<tr><td valign="top"><img src="/icons/{icon}.gif" alt="[{alt}]"></td><td><a href="{html.escape(quote(link))}">'
+                    f'{html.escape(shown[:20] + "..>" if len(shown) > 23 else shown)}</a>{pad}</td>{when}<td align="right">{size:>4} </td><td>&nbsp;</td></tr>\n')
+
+        title = html.escape(path.rstrip("/") or "/")
+        above = path.rstrip("/").rpartition("/")[0] + "/"
+        out = row("back", "PARENTDIR", above, "Parent Directory", "<td>&nbsp;</td>", " - ")
+        for name, when, size in rows:
+            stamp = f'<td align="right">{hostfacts.local_time(get_identity(), when):%Y-%m-%d %H:%M}  </td>'
+            kind = name.rsplit(".", 1)[-1].lower()
+            icon, alt = ("folder", "DIR") if size is None else ("text", "TXT") if kind in ("txt", "html", "htm", "css", "log") else ("unknown", "   ")
+            shown = "- " if size is None else str(size) if size < 1024 else f"{size / 1024:.1f}K" if size < 10240 else (
+                f"{size / 1024:.0f}K" if size < 1048576 else f"{size / 1048576:.1f}M")
+            out += row(icon, alt, name + ("/" if size is None else ""), name + ("/" if size is None else ""), stamp, shown)
+        page = (
+            '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2 Final//EN">\n<html>\n <head>\n'
+            f"  <title>Index of {title}</title>\n </head>\n <body>\n<h1>Index of {title}</h1>\n  <table>\n"
+            '   <tr><th valign="top"><img src="/icons/blank.gif" alt="[ICO]"></th><th><a href="?C=N;O=D">Name</a></th>'
+            '<th><a href="?C=M;O=A">Last modified</a></th><th><a href="?C=S;O=A">Size</a></th><th><a href="?C=D;O=A">Description</a></th></tr>\n'
+            f'   <tr><th colspan="5"><hr></th></tr>\n{out}   <tr><th colspan="5"><hr></th></tr>\n</table>\n'
+            f"{self._address(host)}</body></html>\n")
+        return Reply(200, page.encode(), content_type="text/html;charset=UTF-8")
+
     def _connection(self, keep_alive: bool, keepalive_token: bool, requests_left: int):
         if not keep_alive:
             return [("Connection", "close")]
@@ -435,8 +527,10 @@ class ApacheProfile(ServerProfile):
         out += reply.headers
 
         length = ("Content-Length", str(len(reply.body)))
-        varies = reply.status == 200 and _media_type(reply.content_type) in _APACHE_DEFLATE_TYPES
-        if reply.kind == "static":
+        varies = reply.status in (200, 206) and _media_type(reply.content_type) in _APACHE_DEFLATE_TYPES
+        if reply.packed:
+            out += [("Vary", "Accept-Encoding"), ("Content-Encoding", "gzip"), length]
+        elif reply.kind == "static":
             out.append(length)
             if varies:
                 out.append(("Vary", "Accept-Encoding"))
@@ -544,6 +638,11 @@ class NginxProfile(ServerProfile):
             close=self.drops_connection(status),
         )
 
+    def packs(self, reply: Reply) -> bool:
+        # `gzip on` and nothing else: pages only, its own 403 and 404 too.
+        return (reply.kind != "proxied" and reply.status in (200, 403, 404) and len(reply.body) >= 20
+                and _media_type(reply.content_type) == "text/html")
+
     def serialise(self, reply, head_only=False, keep_alive=False, keepalive_token=False, requests_left=0) -> bytes:
         connection = ("Connection", "keep-alive" if keep_alive else "close")
         out = [("Server", self.server), ("Date", http_date())]
@@ -563,10 +662,10 @@ class NginxProfile(ServerProfile):
         has_body = reply.status not in (204, 304)
         # A script's output has no known length when its headers leave, so
         # it goes out chunked; a file or an error page has one.
-        chunked = reply.kind == "dynamic" and has_body and not head_only
+        chunked = (reply.kind == "dynamic" or reply.packed) and has_body and not head_only
         if reply.content_type and has_body:
             out.append(("Content-Type", reply.content_type))
-        if has_body and reply.kind != "dynamic":
+        if has_body and reply.kind != "dynamic" and not reply.packed:
             out.append(("Content-Length", str(len(reply.body))))
         is_file = reply.kind == "static" and reply.mtime is not None
         if is_file:
@@ -582,7 +681,9 @@ class NginxProfile(ServerProfile):
         if reply.kind == "dynamic" and self.php and reply.status < 400:
             out.append(("X-Powered-By", self.php))
         out += [(n, v) for n, v in reply.headers if n.lower() != "location"]
-        if is_file and reply.status == 200:
+        if reply.packed:
+            out.append(("Content-Encoding", "gzip"))
+        elif is_file and reply.status == 200:
             out.append(("Accept-Ranges", "bytes"))
 
         if head_only or not has_body:

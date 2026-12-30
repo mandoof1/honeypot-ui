@@ -1,0 +1,97 @@
+python3 -c "x='abc"
+python3 -c "print('a',\"b"
+python3 -c "if 1:
+python3 -c "if 1 print(2)"
+python3 -c "x = (1,"
+python3 -c "for i in range(3) print(i)"
+python3 -c "print 'hi'"
+echo '10/0' | bc
+echo '1/0' | bc
+echo 'x=5;x/0' | bc
+echo '2+5/0' | bc
+echo '(4*3)/(2-2)' | bc
+echo '7%0' | bc
+printf '5/0\n8/0\n3+3\n' | bc
+echo 'sqrt(-1)' | bc
+echo 'foo(3)' | bc
+echo '3 +' | bc
+echo '3 $ 4' | bc
+echo 'ibase=16; FF' | bc
+echo 'ibase=2; 1011' | bc
+echo '1.5*2.25' | bc
+echo '-7/2; -7%2' | bc
+echo 'scale=20; 4*a(1)' | bc -l
+echo 'e(1); l(2); s(1); c(1)' | bc -l
+echo 'for(i=0;i<3;i++) i' | bc
+echo 'define f(x){return x*2;} f(4)' | bc
+echo 'define f(x){return (x*2);} f(4)' | bc
+echo 'if (3>2) 1 else 0' | bc
+echo '3>2; 2>3; 3==3; !0' | bc
+echo '"hi"; 3' | bc
+echo '99999999999999999999*99999999999999999999' | bc
+echo '2^100' | bc
+echo '2^-1' | bc
+echo 'length(12345); scale(1.234)' | bc
+(exit 7) & wait $!; echo $?
+false & wait; echo $?
+sleep 1 & jobs; wait; jobs
+sleep 1 & sleep 2 & wait -n; echo $?
+wait 99999; echo $?
+wait %3; echo $?
+sleep 0.1 & echo $?; jobs -p | wc -l
+kill %1; echo $?
+kill; echo $?
+kill -9; echo $?
+kill -NOPE 1; echo $?
+kill -l | head -3
+kill -0 $$; echo $?
+kill -l 143; kill -l 200
+fg; bg; disown; echo $?
+timeout -s KILL 1 sleep 5
+timeout -k 1 1 sleep 5; echo $?
+timeout abc ls; echo $?
+timeout -s NOPE 1 ls; echo $?
+timeout 1 nosuchcmd; echo $?
+timeout 1 /etc/passwd; echo $?
+timeout 0 echo x
+timeout --preserve-status 1 sleep 3; echo $?
+timeout -z 1 ls; echo $?
+timeout 1s; echo $?
+timeout 0.5 sleep 2; echo $?
+printf '1 2\n3\n' | xargs
+printf '1 2 3' | xargs -n1 -P2 echo n
+printf 'a,b,c' | xargs -d, -n1 echo
+printf 'x\ny\n' | xargs -I % sh -c 'echo % %'
+printf 'x\n' | xargs -n0 echo; echo $?
+echo a b c | xargs -s 10 echo
+xargs --version | head -1
+xargs -Z; echo $?
+echo 5 | xargs -I{} seq {}
+printf 'a\nb\n' | xargs -L1 echo l
+printf 'q "a b" \\c\n' | xargs -n1 echo
+echo x | xargs sh -c 'exit 255'; echo $?
+echo x | xargs sh -c 'exit 3'; echo $?
+expr length hello; expr substr hello 2 3; expr index hello l; expr hello : 'h\(.*\)o'
+expr 5 '<' 3; echo $?
+expr 5 +; echo $?
+expr; echo $?
+expr a + 1; echo $?
+expr 17 % 5; expr 2 '|' 0; expr 0 '&' 1
+printf '#!/usr/bin/python3\nimport sys\nprint("py", sys.argv[1:])\n' > /tmp/x.py; chmod +x /tmp/x.py; /tmp/x.py a b
+printf '#!/usr/bin/env python3\nprint("env")\n' > /tmp/x.py; chmod +x /tmp/x.py; /tmp/x.py
+printf '#!/usr/bin/env node\nprint("env")\n' > /tmp/x.js; chmod +x /tmp/x.js; /tmp/x.js; echo $?
+printf '#!/usr/bin/php\n' > /tmp/x.php; chmod +x /tmp/x.php; /tmp/x.php; echo $?
+printf '#!/bin/awk -f\nBEGIN { print "awk" }\n' > /tmp/x.awk; chmod +x /tmp/x.awk; /tmp/x.awk
+printf '#!/bin/cat\nhello\n' > /tmp/x.c; chmod +x /tmp/x.c; /tmp/x.c
+printf '#!/bin/bash\necho "$0 $1"\n' > /tmp/x.sh; chmod +x /tmp/x.sh; /tmp/x.sh q; cd /tmp; ./x.sh w
+printf 'echo noshebang $1\n' > /tmp/x.sh; chmod +x /tmp/x.sh; /tmp/x.sh q
+printf '#! /bin/sh -e\nfalse\necho no\n' > /tmp/x.sh; chmod +x /tmp/x.sh; /tmp/x.sh; echo $?
+python3 -c 'import sys; print(1); sys.stderr.write("e\n"); print(2)' 2>&1 | cat
+python3 -c 'print(1); 1/0' 2>&1 | tail -1
+python3 -c 'import os; print(1); os.system("echo 2")' | cat
+python3 -c 'import os; print(1, flush=True); os.system("echo 2"); print(3)' | cat
+python3 -c 'import subprocess; print("a"); subprocess.run(["echo","b"]); print("c")' | cat
+python3 -c 'import os; print(1); os.execlp("echo","echo","2")' | cat
+perl -e 'print 1; system("echo 2"); print "3\n"' | cat
+perl -e 'print "a\n"; warn "w\n"; print "b\n"' 2>&1 | cat
+perl -e '$|=1; print "a\n"; warn "w\n"; print "b\n"' 2>&1 | cat

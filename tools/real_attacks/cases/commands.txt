@@ -1,0 +1,154 @@
+TERM=dumb clear | od -c | head -2
+umask 077; umask
+test -f
+[ a = ]
+[ a -eq b ]
+[ ! -f /x ]; echo $?
+[[ a < b ]]; echo $?
+which nosuch ls
+command -v nosuch
+uname -x
+id -un root
+groups nosuch
+ls -d /x /etc
+du -sh /nope
+realpath /nope/x
+readlink /proc/self/cwd
+readlink -f /bin/sh
+stat /nope
+md5sum /nope /etc/host.conf
+sysctl nosuch.key
+ip
+nc
+nc -h
+tar
+tar cf
+unset PATH; ls
+grep x /nope
+grep -r mdrfckr /etc
+grep
+head -c 5 /etc/issue
+wc -l < /etc/issue
+wc /etc/issue /etc/shells
+cat
+xxd -r -p <<< 7f454c46 | od -c
+printf '%d\n' 0x1f abc
+printf '%05d|%-5s|%x|%c|%%\n' 42 ab 255 xyz
+echo -e '\x41\0102\n'
+seq 3 | tac | tr '\n' ' '
+date +%s | wc -c
+expr 1 + 2 \* 3
+let; echo $?
+declare -i x=5; echo $x
+type -t ls; type -p ls
+getconf LONG_BIT
+arch
+cat /proc/loadavg | wc -w
+kill -0 1; echo $?
+pkill nosuch; echo $?
+killall nosuch
+ln /nope /tmp/z
+touch -t 202001010101 /tmp/a; ls -l --time-style=+%Y /tmp/a
+mktemp | wc -c
+mkdir -v /tmp/q
+rm -v /tmp/nosuch
+cp /etc/issue /tmp/i; cmp /etc/issue /tmp/i; echo $?
+diff /etc/issue /etc/hostname | head -3
+openssl version
+python3 -V
+perl -v | head -2
+gcc
+make
+tmux ls
+cd /tmp; readlink /proc/self/cwd
+busybox | head -3
+printf '%5d|%-5s|%05.1f\n' 42 ab 3.14159
+printf '%d\n' abc
+printf '%s %s\n' a b c
+printf '%x %o %c %%\n' 255 8 hello
+printf
+let
+let 'a=1+'
+type -t ls cd if nosuch
+type -p ls
+type ls cd
+mkdir -v /tmp/q1
+touch -t 202001010101 /tmp/tt; ls -l --time-style=+%Y /tmp/tt
+touch -d "2024-02-03 04:05" /tmp/a; ls --time-style=long-iso -l /tmp/a; ls --full-time /tmp/a
+{ echo a; echo b; } | wc -l
+(echo a; exit 3); echo $?
+x=$(echo hi); echo ${x^^} ${#x}
+for i in 1 2 3; do echo $i; done | tac
+wc /nope
+sh -c 'echo $0 $1' a b
+bash -c 'exit 7'; echo $?
+false || echo x && echo y
+cat /etc/shadow 2>/dev/null | head -1 | cut -d: -f1
+which ls nosuch; echo $?
+id nosuch
+nohup nosuch
+timeout 5 nosuch
+env nosuch
+nice nosuch
+stdbuf -o0 nosuch
+setsid nosuch
+printf 'a b\nc\n' | xargs echo x
+printf 'a b\nc\n' | xargs -n1 echo x
+printf 'a b\nc\n' | xargs -I{} echo [{}]
+printf 'a b\nc\n' | xargs
+printf '' | xargs echo e
+printf '' | xargs -r echo e
+printf '1 2' | xargs -n 1 sh -c 'echo $0'
+xargs -t echo q <<< "1 2"
+echo nosuchfile | xargs cat
+find /etc/hostname /etc/issue -exec echo {} \;
+find /etc/hostname /etc/issue -exec echo {} +
+find /etc -maxdepth 1 -name 'host*' -type f
+find /etc -maxdepth 1 -name "issue*" -printf "%f %s %m %y %p\n"
+find /tmp -nosuch
+rm nosuch
+chmod +x nosuch
+tar xf nosuch
+tar xzf nosuch.tgz
+gzip nosuch
+mkdir /a/b/c
+cp a b
+mv a b
+head nosuch
+tail nosuch
+wc nosuch
+sort nosuch
+md5sum nosuch
+stat nosuch
+file nosuch
+dd if=nosuch
+awk 'BEGIN{x'
+sed 's/a'
+grep -E '(' /etc/issue
+kill -9
+chown a b
+ls -Z --bad
+cut
+tee /nope/x < /dev/null
+touch /nope/x
+ln -s
+su nosuch
+awk 'BEGIN{while(("cat /etc/issue.net" | getline l)>0) print "h=" l}'
+printf 'b\na\n' | awk '{print $1 | "sort"}'
+awk '{print FILENAME, $1}' x=1 /etc/issue.net /etc /nope
+awk '{print > "/nope/x"}' <<< a
+awk
+awk --version | head -1
+awk -F'[:,]' -v n=2 '{print $n}' <<< 'a:b,c'
+asdfgh
+python
+sudp x
+nmap -sS 1.2.3.4
+zzqqyy
+ls --version | head -1
+dpkg -L cron | head -12; dpkg -L nosuch; echo $?
+dpkg -S /bin/ls /etc/crontab /usr/bin/curl; echo $?
+dpkg -S sshd_config | sort; dpkg -S /nope; dpkg -S nope-nope; echo $?
+dpkg -S '*bin/crontab'; dpkg -S 'bin/ssh-*' | sort; echo $?
+dpkg -S /etc/passwd; dpkg -S /bin/nc.openbsd; dpkg -L bash coreutils | wc -l
+wc -l /var/lib/dpkg/info/cron.list; head -3 /var/lib/dpkg/info/cron.postinst; ls /var/lib/dpkg/info/cron.* ; cat /var/lib/dpkg/info/cron.conffiles

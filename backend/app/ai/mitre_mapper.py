@@ -43,6 +43,10 @@ RULE_TECHNIQUES: Dict[str, Tuple[Tuple[str, Optional[str]], ...]] = {
     "process_discovery": (("T1057", None),),
     "service_discovery": (("T1007", None),),
     "file_discovery": (("T1083", None),),
+    "software_discovery": (("T1518", None),),
+    # Asks for an applet that does not exist, to tell a real device from an
+    # imitation by the answer.
+    "iot_bot_probe": (("T1497.001", "TA0007"),),
     "suid_search": (("T1083", None),),
     "shell_history_read": (("T1552.003", None),),
     "credential_search": (("T1552.001", None),),
@@ -60,6 +64,7 @@ RULE_TECHNIQUES: Dict[str, Tuple[Tuple[str, Optional[str]], ...]] = {
     # Getting tools in and running them
     "download": (("T1105", None),),
     "iot_bot_download": (("T1105", None),),
+    "file_receive": (("T1105", None),),
     "download_execute": (("T1105", None), ("T1059.004", None)),
     "decode": (("T1140", None),),
     "decode_execute": (("T1140", None), ("T1059.004", None)),
@@ -78,12 +83,17 @@ RULE_TECHNIQUES: Dict[str, Tuple[Tuple[str, Optional[str]], ...]] = {
     "shell_profile_persist": (("T1546.004", "TA0003"),),
     "ssh_key_persist": (("T1098.004", "TA0003"),),
     "preload_hijack": (("T1574.006", None),),
+    "kernel_module": (("T1547.006", "TA0003"),),
+    # Letting root log in with a password, or keys be used, is the companion
+    # of planting one: ATT&CK files it under the same technique.
+    "sshd_config": (("T1098.004", "TA0003"),),
     "account_create": (("T1136.001", None),),
     "account_modify": (("T1098", "TA0003"),),
     "sudo_exec": (("T1548.003", None),),
     "switch_user": (("T1548.003", None),),
     "setuid": (("T1548.001", None),),
     "privesc_exploit": (("T1068", None),),
+    "container_escape": (("T1611", None),),
     # Credentials
     "credential_dump": (("T1003.008", None),),
     "private_key_read": (("T1552.004", None),),
@@ -94,6 +104,8 @@ RULE_TECHNIQUES: Dict[str, Tuple[Tuple[str, Optional[str]], ...]] = {
     "password_guessing": (("T1110.001", None),),
     "password_spraying": (("T1110.003", None),),
     "honeytoken_use": (("T1078", "TA0001"),),
+    # A key or password of their own, left on an earlier visit.
+    "planted_access": (("T1078", "TA0003"),),
     # Moving on
     "remote_login": (("T1021.004", None),),
     "remote_desktop": (("T1021.001", None),),
@@ -104,11 +116,15 @@ RULE_TECHNIQUES: Dict[str, Tuple[Tuple[str, Optional[str]], ...]] = {
     # Covering tracks and weakening defences
     "history_evasion": (("T1070.003", None),),
     "log_clear": (("T1070.002", None),),
+    "file_deletion": (("T1070.004", None),),
     "timestomp": (("T1070.006", None),),
+    "rename_utility": (("T1036.003", None),),
     "firewall_disable": (("T1562.004", None),),
     "defence_disable": (("T1562.001", None),),
     # Impact
     "service_stop": (("T1489", None),),
+    "process_kill": (("T1489", None),),
+    "system_shutdown": (("T1529", None),),
     "data_destruction": (("T1485", None),),
     "encrypt_files": (("T1486", None),),
     "denial_of_service": (("T1498", None),),
@@ -119,12 +135,15 @@ RULE_TECHNIQUES: Dict[str, Tuple[Tuple[str, Optional[str]], ...]] = {
     "exfil_upload": (("T1048", None),),
     "exfil_netcat": (("T1048.003", None),),
     "exfil_copy": (("T1048", None),),
-    # Captured files
+    # Captured files, and what the engine saw being run
     "upload": (("T1105", None),),
+    "payload_run": (("T1059.004", None),),
     # Web requests: an attack on the decoy application itself
     "web:sql_injection": (("T1190", None),),
     "web:xss": (("T1190", None),),
     "web:command_injection": (("T1190", None),),
+    "web:code_injection": (("T1190", None),),
+    "web:exploit_endpoint": (("T1190", None),),
     "web:log4shell": (("T1190", None),),
     "web:lfi_rfi": (("T1190", None),),
     "web:path_traversal": (("T1190", None),),

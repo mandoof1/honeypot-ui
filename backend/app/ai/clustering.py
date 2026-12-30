@@ -16,9 +16,18 @@ toolkit become visible across many sessions.
 So the two run together and are reported separately, rather than one being
 dressed up as the other.
 
-MiniBatchKMeans over DBSCAN: it accepts new points without refitting, which
-matters when sessions arrive continuously, and it does not need an epsilon
-tuned per deployment.
+k-means over DBSCAN: it accepts new points without refitting, which matters
+when sessions arrive continuously, and it does not need an epsilon tuned per
+deployment.
+
+**What it is given.** The first feature set was ten raw quantities. Fitted
+on real sessions it made two clusters with 97% of them in one: a handful of
+hour-long connections stretched every axis, and nothing said what a session
+*did*, so a tunnel, a dropper and a failed login differed only in seconds.
+It now sees quantities on a log scale and, beside them, whether the client
+got in, opened tunnels, fetched something, and which ATT&CK tactics the
+rules found. ``app/tools/eval_behaviour.py`` measures the grouping against
+campaigns the model is never told about.
 
 The model is fitted by the backend process (on a schedule, see
 services/scheduler.py) and read by the ingest workers, which notice a new
@@ -36,11 +45,12 @@ from datetime import datetime, timezone
 from typing import Dict, List, Optional, Sequence
 
 import numpy as np
-from sklearn.cluster import MiniBatchKMeans
+from sklearn.cluster import KMeans
 from sklearn.metrics import silhouette_score
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import MinMaxScaler
 
 from app.ai.config import get_analysis_settings
+from app.ai.mitre_mapper import mitre_mapper
 from app.ai.provenance import dump_pickle, file_stamp, git_revision, load_pickle
 from app.core.config import get_settings
 
@@ -50,16 +60,24 @@ logger = logging.getLogger(__name__)
 #: uses — clustering here is about *how the attacker acted*, not how the
 #: packets looked, so the two models see genuinely different views.
 FEATURES = [
-    "duration_seconds",
-    "command_count",
+    "log_duration",
+    "log_commands",
     "unique_command_ratio",
-    "command_rate_per_min",
-    "tool_count",
-    "intent_count",
+    "log_command_rate",
+    "log_command_length",
+    "log_failed_logins",
+    "log_uploads",
     "complexity_score",
-    "failed_logins",
-    "upload_count",
     "obfuscation_depth",
+    "got_in",
+    "tunnelled",
+    "fetched",
+]
+#: Whether the rules found the tactic in the session, one column each.
+TACTIC_FEATURES = [
+    f"tactic_{name}" for name in (
+        "TA0007", "TA0002", "TA0003", "TA0004", "TA0005", "TA0006", "TA0008", "TA0009", "TA0010", "TA0011", "TA0040",
+    )
 ]
 
 #: Optional: the client fingerprint as a categorical, one column per bucket.
@@ -67,18 +85,23 @@ FEATURES = [
 FINGERPRINT_BUCKETS = 8
 FINGERPRINT_FEATURES = [f"fingerprint_bucket_{i}" for i in range(FINGERPRINT_BUCKETS)]
 
-#: Most groups considered. Enough to separate the broad behaviours a honeypot
-#: sees (a scanner that connects and leaves, a dictionary attack, a hands-on
-#: session, a dropper) without splitting into clusters too small to mean
-#: anything. The fit picks the number in 2..N_CLUSTERS with the best
-#: silhouette.
-N_CLUSTERS = 6
+#: Most groups considered. The fit takes the fewest in 2..N_CLUSTERS whose
+#: silhouette is within _AS_GOOD of the best. The best alone rewards cutting
+#: one behaviour up: bots repeat themselves to the tenth of a second, and
+#: every duration then makes a perfectly tight cluster of its own.
+N_CLUSTERS = 24
+_AS_GOOD = 0.05
+#: The share of the fitted sessions left outside their cluster's reach. A
+#: later session further from its centre than that is called an outlier.
+_OUTLIER_SHARE = 0.005
 
 #: Sessions required before a fit is meaningful. Below this the assignment
 #: would be noise presented as a finding.
 MIN_SESSIONS_TO_FIT = 50
 
 _SILHOUETTE_SAMPLE = 2000
+#: For a model saved before the fit recorded its own.
+_OLD_OUTLIER_DISTANCE = 3.0
 
 
 def _fingerprint_bucket(session_data: Dict) -> Optional[int]:
@@ -110,7 +133,23 @@ def extract(session_data: Dict, nlp_result: Dict, feature_names: Optional[Sequen
 
     deobf = nlp_result.get("deobfuscation") or {}
 
+    rate = count / max(duration / 60.0, 1 / 60)
+    events = {e.get("event_type") for e in session_data.get("events") or [] if isinstance(e, dict)}
+    findings = [e for e in nlp_result.get("evidence") or [] if isinstance(e, dict)]
+    tactics = set(mitre_mapper.map_evidence(findings)["tactic_ids"]) if findings else set()
+
     values = {
+        "log_duration": np.log1p(max(duration, 0.0)),
+        "log_commands": np.log1p(count),
+        "log_command_rate": np.log1p(rate) if count else 0.0,
+        "log_command_length": np.log1p(sum(len(str(c)) for c in commands) / count) if count else 0.0,
+        "log_failed_logins": np.log1p(float(session_data.get("failed_logins") or 0)),
+        "log_uploads": np.log1p(len(session_data.get("uploads") or [])),
+        "got_in": float(any(c.get("success") for c in session_data.get("credentials") or [] if isinstance(c, dict))),
+        "tunnelled": float("direct_tcpip" in events),
+        "fetched": float("file_download" in events),
+        **{name: float(name.removeprefix("tactic_") in tactics) for name in TACTIC_FEATURES},
+        # The names of the first feature set, for a model fitted on it.
         "duration_seconds": duration,
         "command_count": count,
         "unique_command_ratio": (unique / count) if count else 0.0,
@@ -135,8 +174,8 @@ def extract(session_data: Dict, nlp_result: Dict, feature_names: Optional[Sequen
 def default_features() -> List[str]:
     """The feature list a new fit uses."""
     if get_analysis_settings().CLUSTER_USE_FINGERPRINTS:
-        return FEATURES + FINGERPRINT_FEATURES
-    return list(FEATURES)
+        return FEATURES + TACTIC_FEATURES + FINGERPRINT_FEATURES
+    return FEATURES + TACTIC_FEATURES
 
 
 class BehaviouralClusterer:
@@ -144,8 +183,8 @@ class BehaviouralClusterer:
 
     def __init__(self, path: Optional[str] = None) -> None:
         self._explicit_path = path
-        self._model: Optional[MiniBatchKMeans] = None
-        self._scaler: Optional[StandardScaler] = None
+        self._model: Optional[KMeans] = None
+        self._scaler: Optional[MinMaxScaler] = None
         self.metadata: Dict = {}
         self._loaded = False
         self._stamp = None
@@ -211,29 +250,35 @@ class BehaviouralClusterer:
                 f"assignments that look like findings but are noise."
             )
 
-        scaler = StandardScaler().fit(vectors)
+        # Each axis on 0..1, so having logged in weighs as much as an hour.
+        # Dividing by the spread instead would blow up the rarest behaviour.
+        scaler = MinMaxScaler().fit(vectors)
         scaled = scaler.transform(vectors)
 
-        # The number of clusters with the best silhouette, so the fit says
-        # how well separated its groups are instead of assuming six.
+        # As many clusters as the silhouette supports, so the fit says
+        # how well separated its groups are instead of assuming how many.
         largest = max(2, min(N_CLUSTERS, len(vectors) // 10))
-        best = None
+        distinct = len(np.unique(scaled, axis=0))
+        candidates = []
         for k in range(2, largest + 1):
-            candidate = MiniBatchKMeans(n_clusters=k, random_state=42, n_init=10, batch_size=256).fit(scaled)
+            if k > distinct:
+                break
+            candidate = KMeans(n_clusters=k, random_state=42, n_init=2).fit(scaled)
             if len(set(candidate.labels_)) < 2:
                 continue
             quality = float(silhouette_score(
                 scaled, candidate.labels_,
                 sample_size=min(len(scaled), _SILHOUETTE_SAMPLE), random_state=42,
             ))
-            if best is None or quality > best[1]:
-                best = (candidate, quality)
-        if best is None:
+            candidates.append((candidate, quality))
+        if not candidates:
             # Every session identical: one group, and nothing to separate.
             raise ValueError("The sessions do not separate into more than one cluster.")
-        model, quality = best
+        enough = max(quality for _candidate, quality in candidates) - _AS_GOOD
+        model, quality = next(c for c in candidates if c[1] >= enough)
 
         labels, counts = np.unique(model.labels_, return_counts=True)
+        distances = np.linalg.norm(scaled - model.cluster_centers_[model.labels_], axis=1)
         metadata = {
             "fitted_at": datetime.now(timezone.utc).isoformat(),
             "k": int(model.n_clusters),
@@ -241,6 +286,7 @@ class BehaviouralClusterer:
             "n": int(len(vectors)),
             "sizes": {int(k): int(v) for k, v in zip(labels, counts)},
             "inertia": float(model.inertia_),
+            "outlier_distance": round(float(np.quantile(distances, 1 - _OUTLIER_SHARE)), 4),
             "features": list(feature_names) if feature_names else list(FEATURES),
             "git_revision": git_revision(),
         }
@@ -279,7 +325,7 @@ class BehaviouralClusterer:
             "distance": round(distance, 4),
             # A point far from every centroid belongs to no established
             # behaviour — which is itself worth surfacing.
-            "is_outlier": distance > 3.0,
+            "is_outlier": distance > max(float(self.metadata.get("outlier_distance", _OLD_OUTLIER_DISTANCE)), 1e-6),
         }
 
     def assign_session(self, session_data: Dict, nlp_result: Dict) -> Dict:

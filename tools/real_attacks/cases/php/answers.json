@@ -1,0 +1,114 @@
+{
+ "<?php\nvar_dump(0755, chmod(\"/tmp\", 01777));\ntouch(\"/tmp/a\"); var_dump(realpath(\"/tmp/../tmp/a\"), realpath(\"/nope\"), filesize(\"/tmp/a\"), decoct(fileperms(\"/tmp/a\")), is_writable(\"/tmp/a\"), touch(\"/nope/x\"));\n$f=fopen(\"/tmp/a\",\"w\"); var_dump($f, fwrite($f,\"one\\ntwo\\n\")); fclose($f); var_dump($f);\n$f=fopen(\"/tmp/a\",\"r\"); while(($l=fgets($f))!==false) echo \"[$l]\"; var_dump(feof($f), fgets($f)); fclose($f);\n$f=fopen(\"/nope/x\",\"r\"); var_dump($f);\nvar_dump(parse_url(\"http://u:p@h.example:81/a/b?c=d#e\"), md5_file(\"/tmp/a\"), defined(\"PHP_OS\"), defined(\"X\"));\ndefine(\"X\", 5); echo X, \"\\n\"; var_dump(error_log(\"logged\"), chown(\"/tmp/a\",\"root\"), symlink(\"/tmp/a\",\"/tmp/b\"), is_link(\"/tmp/b\"), rmdir(\"/tmp/zz\"), (int)\"1e999\", (int)\"1e3\", 9223372036854775807+1);\nvar_dump(str_repeat(\"9\",400)+1, 010, \"0755\"+0, 0b11, PHP_INT_MAX, is_int(5), array_key_exists(\"a\",[\"a\"=>1]), ucwords(\"a b\"), strtr(\"hi\",\"h\",\"j\"), number_format(1234567.891,2), posix_uname()[\"sysname\"], posix_getpwuid(0)[\"name\"], flock(fopen(\"/tmp/a\",\"r\"),2));\n$x=[3,1,2]; sort($x); echo implode(\",\",$x),\"\\n\"; echo json_encode([\"a\"=>[1,2],\"b\"=>null]),\"\\n\"; print_r(json_decode('{\"a\":[1,2]}',true)); print_r(glob(\"/etc/host*\"));\nvar_dump(curl_init(\"http://a/\"));": [
+  255,
+  "int(493)\nbool(true)\nPHP Warning:  touch(): Unable to create file /nope/x because No such file or directory in /tmp/t.php on line 3\nstring(6) \"/tmp/a\"\nbool(false)\nint(0)\nstring(6) \"100644\"\nbool(true)\nbool(false)\nresource(5) of type (stream)\nint(8)\nresource(5) of type (Unknown)\n[one\n][two\n]bool(true)\nbool(false)\nPHP Warning:  fopen(/nope/x): failed to open stream: No such file or directory in /tmp/t.php on line 6\nbool(false)\narray(8) {\n  [\"scheme\"]=>\n  string(4) \"http\"\n  [\"host\"]=>\n  string(9) \"h.example\"\n  [\"port\"]=>\n  int(81)\n  [\"user\"]=>\n  string(1) \"u\"\n  [\"pass\"]=>\n  string(1) \"p\"\n  [\"path\"]=>\n  string(4) \"/a/b\"\n  [\"query\"]=>\n  string(3) \"c=d\"\n  [\"fragment\"]=>\n  string(1) \"e\"\n}\nstring(32) \"2094b601daac3d68f5aed51d3c20f7cd\"\nbool(true)\nbool(false)\n5\nlogged\nPHP Warning:  rmdir(/tmp/zz): No such file or directory in /tmp/t.php on line 8\nbool(true)\nbool(true)\nbool(true)\nbool(true)\nbool(false)\nint(0)\nint(1000)\nfloat(9.2233720368548E+18)\nfloat(INF)\nint(8)\nint(755)\nint(3)\nint(9223372036854775807)\nbool(true)\nbool(true)\nstring(3) \"A B\"\nstring(2) \"ji\"\nstring(12) \"1,234,567.89\"\nstring(5) \"Linux\"\nstring(4) \"root\"\nbool(true)\n1,2,3\n{\"a\":[1,2],\"b\":null}\nArray\n(\n    [a] => Array\n        (\n            [0] => 1\n            [1] => 2\n        )\n\n)\nArray\n(\n    [0] => /etc/host.conf\n    [1] => /etc/hostname\n    [2] => /etc/hosts\n    [3] => /etc/hosts.allow\n    [4] => /etc/hosts.deny\n)\nPHP Fatal error:  Uncaught Error: Call to undefined function curl_init() in /tmp/t.php:11\nStack trace:\n#0 {main}\n  thrown in /tmp/t.php on line 11\n"
+ ],
+ "var_dump(fopen(\"/etc/passwd\",\"r\"), fopen(\"/etc/hostname\",\"r\")); unlink(\"/nope\"); mkdir(\"/tmp\"); copy(\"/nope\",\"/tmp/x\"); chmod(\"/nope\",0644); symlink(\"/a\",\"/tmp\"); chown(\"/nope\",\"root\"); chown(\"/tmp\",\"nobodyx\"); filesize(\"/nope\"); file(\"/nope\"); scandir(\"/nope\"); fopen(\"/tmp\",\"w\"); echo STDIN,\"\\n\"; var_dump(STDOUT); fwrite(STDERR,\"err\\n\"); file_put_contents(\"php://stdout\",\"x\\n\"); touch(\"/nope/x\"); var_dump(filemtime(\"/nope\"), is_dir(\"/nope\")); foo();": [
+  255,
+  "resource(5) of type (stream)\nresource(6) of type (stream)\nPHP Warning:  unlink(/nope): No such file or directory in Command line code on line 1\nPHP Warning:  mkdir(): File exists in Command line code on line 1\nPHP Warning:  copy(/nope): failed to open stream: No such file or directory in Command line code on line 1\nPHP Warning:  chmod(): No such file or directory in Command line code on line 1\nPHP Warning:  symlink(): File exists in Command line code on line 1\nPHP Warning:  chown(): No such file or directory in Command line code on line 1\nPHP Warning:  chown(): Unable to find uid for nobodyx in Command line code on line 1\nPHP Warning:  filesize(): stat failed for /nope in Command line code on line 1\nPHP Warning:  file(/nope): failed to open stream: No such file or directory in Command line code on line 1\nPHP Warning:  scandir(/nope): failed to open dir: No such file or directory in Command line code on line 1\nPHP Warning:  scandir(): (errno 2): No such file or directory in Command line code on line 1\nPHP Warning:  fopen(/tmp): failed to open stream: Is a directory in Command line code on line 1\nResource id #1\nresource(2) of type (stream)\nerr\nx\nPHP Warning:  touch(): Unable to create file /nope/x because No such file or directory in Command line code on line 1\nPHP Warning:  filemtime(): stat failed for /nope in Command line code on line 1\nbool(false)\nbool(false)\nPHP Fatal error:  Uncaught Error: Call to undefined function foo() in Command line code:1\nStack trace:\n#0 {main}\n  thrown in Command line code on line 1\n"
+ ],
+ "<?php\n$a=[3,\"b\"=>2]; array_push($a,9); echo count($a),\"\\n\"; echo array_pop($a),array_shift($a),\"\\n\"; print_r($a);\nvar_dump(file_exists(\"/nope\"),\n  basename(\"/a/b.c\"), uniqid()!=\"\", mt_rand(5,5), rand(1,1));\necho $undefined;\nunlink(\"/nope\");\necho 5 % 0;": [
+  255,
+  "3\n93\nArray\n(\n    [b] => 2\n)\nbool(false)\nstring(3) \"b.c\"\nbool(true)\nint(5)\nint(1)\nPHP Notice:  Undefined variable: undefined in /tmp/t.php on line 5\nPHP Warning:  unlink(/nope): No such file or directory in /tmp/t.php on line 6\nPHP Fatal error:  Uncaught DivisionByZeroError: Modulo by zero in /tmp/t.php:7\nStack trace:\n#0 {main}\n  thrown in /tmp/t.php on line 7\n"
+ ],
+ "var_dump(1e100, 0.1+0.2, 1/3, 1e15, 123456789012345678, 1.0, -0.0, 1.5e-7, (int)\"12abc\", \"10\"==\"1e1\", \"abc\"==0, null??\"d\", 7<=>3, PHP_INT_MIN, 0x1F, \"5\".\"6\"+1);": [
+  0,
+  "float(1.0E+100)\nfloat(0.3)\nfloat(0.33333333333333)\nfloat(1.0E+15)\nint(123456789012345678)\nfloat(1)\nfloat(-0)\nfloat(1.5E-7)\nint(12)\nbool(true)\nbool(true)\nstring(1) \"d\"\nint(1)\nint(-9223372036854775808)\nint(31)\nint(57)\n"
+ ],
+ "<?php\n// comment ?>\ntext <?= \"a\" ?>\n\n<?php # another\necho __LINE__, \"\\n\"; echo $x; ?>\ntail\n<?php nope2(); ?>": [
+  255,
+  "text a\n6\nPHP Notice:  Undefined variable: x in /tmp/t.php on line 6\ntail\nPHP Fatal error:  Uncaught Error: Call to undefined function nope2() in /tmp/t.php:8\nStack trace:\n#0 {main}\n  thrown in /tmp/t.php on line 8\n"
+ ],
+ "#!/usr/bin/php\n<?php\necho \"ok\\n\"; unlink(\"/none\"); exit(3);": [
+  3,
+  "ok\nPHP Warning:  unlink(/none): No such file or directory in /tmp/t.php on line 3\n"
+ ],
+ "$l=[\"a\"=>1,\"b\"=>[1,2]]; echo json_encode($l),\"\\n\"; var_dump(array_slice([1,2,3,4],1,2), array_search(3,[1,2,3]), array_unique([1,\"1\",2]), array_flip([\"x\",\"y\"]), array_filter([0,1,\"\",2]), pathinfo(\"/a/b.tar.gz\"), ip2long(\"1.2.3.4\"), long2ip(16909060), base_convert(\"ff\",16,2), version_compare(\"7.4\",\"8.0\"), version_compare(\"7.4\",\"7.0\",\">=\"));": [
+  0,
+  "{\"a\":1,\"b\":[1,2]}\narray(2) {\n  [0]=>\n  int(2)\n  [1]=>\n  int(3)\n}\nint(2)\narray(2) {\n  [0]=>\n  int(1)\n  [2]=>\n  int(2)\n}\narray(2) {\n  [\"x\"]=>\n  int(0)\n  [\"y\"]=>\n  int(1)\n}\narray(2) {\n  [1]=>\n  int(1)\n  [3]=>\n  int(2)\n}\narray(4) {\n  [\"dirname\"]=>\n  string(2) \"/a\"\n  [\"basename\"]=>\n  string(8) \"b.tar.gz\"\n  [\"extension\"]=>\n  string(2) \"gz\"\n  [\"filename\"]=>\n  string(5) \"b.tar\"\n}\nint(16909060)\nstring(7) \"1.2.3.4\"\nstring(8) \"11111111\"\nint(-1)\nbool(true)\n"
+ ],
+ "file_put_contents(\"/tmp/q.sh\",\"#!/bin/sh\\necho hi\\n\"); chmod(\"/tmp/q.sh\",0755); if(is_executable(\"/tmp/q.sh\")) echo shell_exec(\"/tmp/q.sh\"); system(\"ls /tmp/q.sh\",$r); echo $r,\"\\n\"; echo exec(\"echo a; echo b\",$o),count($o),\"\\n\"; unlink(\"/tmp/q.sh\"); var_dump(file_exists(\"/tmp/q.sh\"));": [
+  0,
+  "hi\n/tmp/q.sh\n0\nb2\nbool(false)\n"
+ ],
+ "if(!file_exists(\"/tmp/z\")){ mkdir(\"/tmp/z\",0755,true); touch(\"/tmp/z/a\"); symlink(\"/tmp/z/a\",\"/tmp/z/l\"); } var_dump(scandir(\"/tmp/z\"), is_link(\"/tmp/z/l\"), decoct(fileperms(\"/tmp/z\")), realpath(\"/tmp/z/l\"), glob(\"/tmp/z/*\"), rmdir(\"/tmp/z\"));": [
+  0,
+  "PHP Warning:  rmdir(/tmp/z): Directory not empty in Command line code on line 1\narray(4) {\n  [0]=>\n  string(1) \".\"\n  [1]=>\n  string(2) \"..\"\n  [2]=>\n  string(1) \"a\"\n  [3]=>\n  string(1) \"l\"\n}\nbool(true)\nstring(5) \"40755\"\nstring(8) \"/tmp/z/a\"\narray(2) {\n  [0]=>\n  string(8) \"/tmp/z/a\"\n  [1]=>\n  string(8) \"/tmp/z/l\"\n}\nbool(false)\n"
+ ],
+ "var_dump(sprintf(\"%05d|%-5s|%5.1f|%x|%'*8s|%+d|%c|%%|%e\",42,\"ab\",3.14159,255,\"q\",5,65,12345.678)); printf(\"%s %s\\n\",true,null); print_r([1,\"a\"=>[true,null,1.5]]); echo \"\\n\"; var_dump((string)false, (bool)\"0\", (array)\"x\", !1, 5%-3, -5%3, 2**-1, 7.5%2);": [
+  0,
+  "string(48) \"00042|ab   |  3.1|ff|*******q|+5|A|%|1.234568e+4\"\n1 \nArray\n(\n    [0] => 1\n    [a] => Array\n        (\n            [0] => 1\n            [1] => \n            [2] => 1.5\n        )\n\n)\n\nstring(0) \"\"\nbool(false)\narray(1) {\n  [0]=>\n  string(1) \"x\"\n}\nbool(false)\nint(2)\nint(-2)\nfloat(0.5)\nint(1)\n"
+ ],
+ "$h=fopen(\"/tmp/h\",\"w+\"); fputs($h,\"abc\"); fclose($h); echo file_get_contents(\"/tmp/h\"), filesize(\"/tmp/h\"), \"\\n\"; $h=fopen(\"/tmp/h\",\"a\"); fwrite($h,\"def\"); fclose($h); readfile(\"/tmp/h\"); print_r(file(\"/tmp/h\")); echo md5(\"a\"),hash(\"sha256\",\"b\"),crc32(\"c\"),\"\\n\"; copy(\"/tmp/h\",\"/tmp/i\"); rename(\"/tmp/i\",\"/tmp/j\"); echo sha1_file(\"/tmp/j\"),\"\\n\"; fwrite(\"x\",\"y\");": [
+  0,
+  "abc3\nabcdefArray\n(\n    [0] => abcdef\n)\n0cc175b9c0f1b6a831c399e2697726613e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d112844655\n1f8ac10f23c5b5bc1167bda84b833e5c057a77d2\nPHP Warning:  fwrite() expects parameter 1 to be resource, string given in Command line code on line 1\n"
+ ],
+ "echo $_GET[\"a\"]; $a=[]; echo $a[\"k\"]; echo $a[3]; $s=\"abc\"; echo $s[5]; define(\"Q\",1); define(\"Q\",2); echo UNK, \"\\n\"; echo implode(\",\", [1,2.5,true,null]), strpos(\"abc\",\"c\"), var_export([1,\"a\"=>null],true), \"\\n\"; var_dump(mkdir(\"/tmp/n/n\"), file_put_contents(\"/nope/f\",\"x\"), chdir(\"/nope\"), md5_file(\"/nope\"));": [
+  0,
+  "PHP Notice:  Undefined index: a in Command line code on line 1\nPHP Notice:  Undefined index: k in Command line code on line 1\nPHP Notice:  Undefined offset: 3 in Command line code on line 1\nPHP Notice:  Uninitialized string offset: 5 in Command line code on line 1\nPHP Notice:  Constant Q already defined in Command line code on line 1\nPHP Warning:  Use of undefined constant UNK - assumed 'UNK' (this will throw an Error in a future version of PHP) in Command line code on line 1\nUNK\n1,2.5,1,2array (\n  0 => 1,\n  'a' => NULL,\n)\nPHP Warning:  mkdir(): No such file or directory in Command line code on line 1\nPHP Warning:  file_put_contents(/nope/f): failed to open stream: No such file or directory in Command line code on line 1\nPHP Warning:  chdir(): No such file or directory (errno 2) in Command line code on line 1\nPHP Warning:  md5_file(/nope): failed to open stream: No such file or directory in Command line code on line 1\nbool(false)\nbool(false)\nbool(false)\nbool(false)\n"
+ ],
+ "echo 08;": [
+  254,
+  "PHP Parse error:  Invalid numeric literal in Command line code on line 1\n"
+ ],
+ "echo \"a\" \"b\";": [
+  254,
+  "PHP Parse error:  syntax error, unexpected '\"b\"' (T_CONSTANT_ENCAPSED_STRING), expecting ';' or ',' in Command line code on line 1\n"
+ ],
+ "echo \"x\"": [
+  254,
+  "PHP Parse error:  syntax error, unexpected end of file, expecting ';' or ',' in Command line code on line 1\n"
+ ],
+ "for($i=0;$i<3;$i++){ if($i==1) continue; echo $i; } $i=0; while($i<2) echo $i++; do { echo \"d\"; } while(0); switch(2){ case 1: echo \"one\"; break; case 2: echo \"two\"; break; default: echo \"no\"; } function f($a,$b=2){ return $a+$b; } echo f(1), f(1,1); unset($i); var_dump(isset($i)); list($p,$q)=[1,2]; echo $p,$q; try { echo \"t\"; } catch (Exception $e) { echo \"c\"; } finally { echo \"f\"; }": [
+  0,
+  "0201dtwo32bool(false)\n12tf"
+ ],
+ "function g(){ global $c; $c++; return; } $c=1; g(); g(); echo $c; function fact($n){ return $n<2?1:$n*fact($n-1); } echo fact(5); echo late(); function late(){ return \"L\"; } var_dump(function_exists(\"late\"), g()); fact();": [
+  255,
+  "3120Lbool(true)\nNULL\nPHP Fatal error:  Uncaught ArgumentCountError: Too few arguments to function fact(), 0 passed in Command line code on line 1 and exactly 1 expected in Command line code:1\nStack trace:\n#0 Command line code(1): fact()\n#1 {main}\n  thrown in Command line code on line 1\n"
+ ],
+ "$a = 1 $b": [
+  254,
+  "PHP Parse error:  syntax error, unexpected '$b' (T_VARIABLE) in Command line code on line 1\n"
+ ],
+ "foo bar;": [
+  254,
+  "PHP Parse error:  syntax error, unexpected 'bar' (T_STRING) in Command line code on line 1\n"
+ ],
+ "foo(1": [
+  254,
+  "PHP Parse error:  syntax error, unexpected end of file, expecting ')' in Command line code on line 1\n"
+ ],
+ "}": [
+  254,
+  "PHP Parse error:  syntax error, unexpected '}', expecting end of file in Command line code on line 1\n"
+ ],
+ "<?php echo 1;": [
+  254,
+  "PHP Parse error:  syntax error, unexpected '<', expecting end of file in Command line code on line 1\n"
+ ],
+ "echo \"a;": [
+  254,
+  "PHP Parse error:  syntax error, unexpected end of file, expecting variable (T_VARIABLE) or ${ (T_DOLLAR_OPEN_CURLY_BRACES) or {$ (T_CURLY_OPEN) in Command line code on line 1\n"
+ ],
+ "echo $r[;": [
+  254,
+  "PHP Parse error:  syntax error, unexpected ';', expecting ']' in Command line code on line 1\n"
+ ],
+ "echo 1.5 2;": [
+  254,
+  "PHP Parse error:  syntax error, unexpected '2' (T_LNUMBER), expecting ';' or ',' in Command line code on line 1\n"
+ ],
+ "<?php\necho 1\necho 2;": [
+  255,
+  "PHP Parse error:  syntax error, unexpected 'echo' (T_ECHO), expecting ';' or ',' in /tmp/t.php on line 3\n"
+ ],
+ "uname -a": [
+  254,
+  "PHP Parse error:  syntax error, unexpected end of file in Command line code on line 1\n"
+ ],
+ "$b=[\"x\"=>[\"y\"=>1]]; $b[\"x\"][\"z\"]=2; unset($b[\"x\"][\"y\"]); var_export($b); [$m,$n]=[7,8]; echo $m,$n; $q=$b[\"no\"]??\"def\"; echo $q; $i=5; $i.=\"x\"; echo $i, -7/2, 10/4, 7.0, \"\\n\"; echo true?\"a\":(false?\"b\":\"c\"); switch(\"a\"){ default: echo \"D\"; case \"b\": echo \"B\"; }": [
+  0,
+  "array (\n  'x' => \n  array (\n    'z' => 2,\n  ),\n)78def5x-3.52.57\naDB"
+ ]
+}

@@ -1,0 +1,182 @@
+{
+  "code": "33a9b85",
+  "measured": "2026-12-30",
+  "asked": "the engine before this work, over SSH",
+  "corpus": {
+    "attacks": 446,
+    "sessions": 37754,
+    "distinct_commands": 667
+  },
+  "connections_dropped": 3,
+  "compared": 550,
+  "not_compared": {
+    "not on the list": 54,
+    "runs another command": 20,
+    "starts something in the background": 19,
+    "runs a path of its own": 7,
+    "did not finish on the reference": 6,
+    "writes where programs live": 4,
+    "can run a program from inside another": 3,
+    "not a single short line": 2,
+    "names a device or process path": 1,
+    "runs what another command prints": 1
+  },
+  "all": {
+    "commands": 479,
+    "state_the_sandbox_lacks": 71,
+    "verdicts": {
+      "agrees": 74,
+      "noisy": 3,
+      "same": 110,
+      "silent": 24,
+      "status": 47,
+      "stream": 200,
+      "text": 21
+    },
+    "consistent_with_a_server": 0.428,
+    "consistent_weighted_by_sessions": 0.8718
+  },
+  "development": {
+    "commands": 341,
+    "state_the_sandbox_lacks": 53,
+    "verdicts": {
+      "agrees": 57,
+      "noisy": 3,
+      "same": 79,
+      "silent": 15,
+      "status": 31,
+      "stream": 141,
+      "text": 15
+    },
+    "consistent_with_a_server": 0.4428,
+    "consistent_weighted_by_sessions": 0.8989
+  },
+  "held_out": {
+    "commands": 138,
+    "state_the_sandbox_lacks": 18,
+    "verdicts": {
+      "agrees": 17,
+      "same": 31,
+      "silent": 9,
+      "status": 16,
+      "stream": 59,
+      "text": 6
+    },
+    "consistent_with_a_server": 0.3913,
+    "consistent_weighted_by_sessions": 0.8223
+  },
+  "by_kind": {
+    "fetch": {
+      "all": {
+        "commands": 24,
+        "state_the_sandbox_lacks": 2,
+        "verdicts": {
+          "agrees": 3,
+          "noisy": 3,
+          "same": 2,
+          "silent": 2,
+          "stream": 13,
+          "text": 1
+        },
+        "consistent_with_a_server": 0.25,
+        "consistent_weighted_by_sessions": 0.6332
+      },
+      "held_out": {
+        "commands": 6,
+        "state_the_sandbox_lacks": 0,
+        "verdicts": {
+          "agrees": 1,
+          "same": 1,
+          "stream": 4
+        },
+        "consistent_with_a_server": 0.3333,
+        "consistent_weighted_by_sessions": 0.9919
+      }
+    },
+    "run": {
+      "all": {
+        "commands": 372,
+        "state_the_sandbox_lacks": 69,
+        "verdicts": {
+          "agrees": 71,
+          "same": 104,
+          "silent": 17,
+          "status": 9,
+          "stream": 151,
+          "text": 20
+        },
+        "consistent_with_a_server": 0.5242,
+        "consistent_weighted_by_sessions": 0.8729
+      },
+      "held_out": {
+        "commands": 108,
+        "state_the_sandbox_lacks": 18,
+        "verdicts": {
+          "agrees": 16,
+          "same": 29,
+          "silent": 6,
+          "status": 3,
+          "stream": 48,
+          "text": 6
+        },
+        "consistent_with_a_server": 0.4722,
+        "consistent_weighted_by_sessions": 0.8219
+      }
+    },
+    "syntax": {
+      "all": {
+        "commands": 83,
+        "state_the_sandbox_lacks": 0,
+        "verdicts": {
+          "same": 4,
+          "silent": 5,
+          "status": 38,
+          "stream": 36
+        },
+        "consistent_with_a_server": 0.0482,
+        "consistent_weighted_by_sessions": 0.106
+      },
+      "held_out": {
+        "commands": 24,
+        "state_the_sandbox_lacks": 0,
+        "verdicts": {
+          "same": 1,
+          "silent": 3,
+          "status": 13,
+          "stream": 7
+        },
+        "consistent_with_a_server": 0.0417,
+        "consistent_weighted_by_sessions": 0.0606
+      }
+    }
+  },
+  "seen_by_a_honeypot": {
+    "commands": 290,
+    "state_the_sandbox_lacks": 34,
+    "verdicts": {
+      "agrees": 28,
+      "noisy": 3,
+      "same": 75,
+      "silent": 7,
+      "status": 39,
+      "stream": 126,
+      "text": 12
+    },
+    "consistent_with_a_server": 0.3966,
+    "consistent_weighted_by_sessions": 0.872
+  },
+  "only_in_ctu": {
+    "commands": 189,
+    "state_the_sandbox_lacks": 37,
+    "verdicts": {
+      "agrees": 46,
+      "same": 35,
+      "silent": 17,
+      "status": 8,
+      "stream": 74,
+      "text": 9
+    },
+    "consistent_with_a_server": 0.4762,
+    "consistent_weighted_by_sessions": 0.4931
+  }
+}

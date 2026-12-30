@@ -17,8 +17,9 @@ deliberately small interpreter for the handful of shell constructs that
 *produce bytes*, evaluated over literal text. No command is executed and no
 path on the real filesystem is read or written.
 
-Variables, ``for``/``while`` loops and the working directory are handled by
-``core/shell_syntax.py``, which the emulator uses too. They have to agree:
+How a line is read (``core/shell_parser.py``), which of its statements run
+(``core/shell_walk.py``), and what variables and ``cd`` do
+(``core/shell_syntax.py``) are shared with the emulator. They have to agree:
 this module decides which path a redirection writes, the emulator decides
 what ``ls`` and ``cat`` show afterwards, and a payload that one of them puts
 under ``/data/local/tmp`` while the other is in ``/tmp`` is a payload split
@@ -39,34 +40,48 @@ import posixpath
 import re
 import zlib
 from dataclasses import dataclass, field
-from typing import Callable, Optional
+from typing import Callable, Optional, Union
 
+from honeypot.core.shell_parser import (
+    MAX_WORDS,
+    Stage,
+    Statements,
+    interpret_escapes as _interpret_escapes,
+    parse,
+    read,
+    split_loosely,
+    text_to_bytes as _to_bytes,
+)
 from honeypot.core.shell_syntax import (
+    ARRAY_SEPARATOR,
     ASSIGNMENT,
-    CLOSE,
-    GLOB,
+    EMPTY_MAP,
     MAX_VARIABLE_CHARS,
-    OPEN,
     AnyDirectory,
     Directories,
     Expander,
-    ProgramWalker,
     change_directory,
-    compile_program,
+    evaluate_arithmetic,
+    names_device,
     resolve_path,
-    scrub,
-    strip_markers,
+    split_assignment,
+    split_fields,
 )
+from honeypot.core.shell_walk import Expand, Run, Walker, drive
+from honeypot.core.watchdog import Overrun, deadline
 
 #: Largest single piece of content one operation may produce. Matches the
 #: engine's per-upload capture cap; anything larger is not a dropper stage.
 MAX_OUTPUT_BYTES = 16 * 1024 * 1024
 
-#: Bounds on how much structure one command line may carry. A line with
-#: thousands of statements is an attempt to make the parser the expensive part.
-MAX_STATEMENTS = 512
-MAX_STAGES = 32
-MAX_WORDS = 4096
+#: Bytes, and writes, held for one line. A loop that copies a file over and
+#: over asks for more; the emulator, which makes each write as it comes to
+#: it, works out for itself what this module stops before.
+MAX_HELD_BYTES = 32 * 1024 * 1024
+MAX_HELD_WRITES = 20_000
+#: Seconds one line may take to work out.
+WORK_SECONDS = 0.5
+
 #: ``sh -c "sh -c '…'"`` — real loaders nest once, occasionally twice.
 MAX_NESTING = 3
 
@@ -78,7 +93,6 @@ INTERPRETERS = {
 
 #: Wrappers that change nothing about what the wrapped command writes.
 TRANSPARENT_PREFIXES = {"nohup", "exec", "command", "sudo", "time", "nice", "setsid"}
-_TRANSPARENT_PREFIXES = TRANSPARENT_PREFIXES
 
 #: Writes to these are discarded by the kernel, not stored.
 _DISCARD_TARGETS = {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "/dev/zero"}
@@ -86,17 +100,14 @@ _DISCARD_TARGETS = {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "/dev
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _B64_JUNK = re.compile(rb"[^A-Za-z0-9+/=_-]")
 _HEX_JUNK = re.compile(rb"[^0-9A-Fa-f]")
-#: ``$NAME`` and the single-character parameters ``$?`` ``$$`` ``$#`` ``$1``…
-_VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[?$#!@*0-9]")
 #: One printf conversion. The flags and the width may not both match a
 #: ``0``: when they could, ``%`` followed by a long run of zeros and no
 #: conversion letter was retried from every split point, quadratically, on
 #: the event loop.
-_PRINTF_SPEC = re.compile(rb"%[-+ #0]*(?:[1-9][0-9]*)?(?:\.[0-9]+)?([sbcdixXo%])")
+_PRINTF_SPEC = re.compile(rb"%([-+ #0']{0,32})(\*|[0-9]{1,12})?(?:\.(\*|[0-9]{0,12}))?(?:hh|h|ll|l|L|q(?=[diouxX])|j|z|t)?([sbcqdiuxXofFeEgGaA%])")
+#: Widest field ``printf '%999999d'`` is given.
+MAX_PRINTF_WIDTH = 4096
 _PRINTF_SPECIAL = re.compile(rb"[%\\]")
-#: Characters that mean nothing to the lexer: not a separator, a quote, an
-#: escape, an expansion or a wildcard.
-_PLAIN_RUN = re.compile(r"[^ \t\r\n;|&<>\\'\"$`*?\[]+")
 
 
 @dataclass
@@ -109,6 +120,11 @@ class Write:
     #: How the bytes were produced — ``echo``, ``printf``, ``base64``, … —
     #: so an analyst can see an echoloader for what it is.
     method: str
+    #: Where in the text the redirection stands, or -1 when the command
+    #: opened the file itself: ``tee``, ``dd of=``.
+    at: int = -1
+    #: On a branch the shell would not have taken.
+    skipped: bool = False
 
 
 @dataclass
@@ -129,456 +145,12 @@ class Interpretation:
     stdout: Optional[bytes] = b""
 
 
-# --------------------------------------------------------------------------
-# Lexing
-# --------------------------------------------------------------------------
-
-
-@dataclass
-class _Redirect:
-    op: str      # ">", ">>", "<", "<<<"
-    fd: int      # 1 for stdout, 2 for stderr, 0 for stdin
-    target: str
-
-
-@dataclass
-class _Stage:
-    words: list[str] = field(default_factory=list)
-    redirects: list[_Redirect] = field(default_factory=list)
-    heredoc: Optional[bytes] = None
-
-
-@dataclass
-class _Pending:
-    stage: _Stage
-    delimiter: str
-    strip_tabs: bool
-
-
-class _Lexer:
-    """Split a command line into statements of pipeline stages.
-
-    Handles the quoting forms droppers actually use — single, double, ANSI-C
-    ``$'…'`` — plus heredocs, which are why this cannot simply split on ``;``.
-    Anything it does not recognise is kept as literal text rather than
-    guessed at.
-    """
-
-    def __init__(self, text: str, mark: bool = False) -> None:
-        #: With ``mark``, expansions found outside single quotes are wrapped
-        #: in markers for the evaluator to resolve when the statement runs
-        #: (see core/shell_syntax.py) instead of being kept as literal text.
-        #: Expanding here would be too early: ``X=1; echo $X`` is lexed
-        #: before the assignment has happened.
-        self.mark = mark
-        self.text = scrub(text) if mark else text
-        self.pos = 0
-        #: (connector, stages): how each statement joins the one before it.
-        self.statements: list[tuple[str, list[_Stage]]] = []
-        self._pipeline: list[_Stage] = [_Stage()]
-        self._connector = ";"
-        self._pending_heredocs: list[_Pending] = []
-        self._words = 0
-        #: A heredoc was opened but its closing delimiter never arrived. An
-        #: interactive shell keeps reading lines until it does.
-        self.incomplete = False
-        #: The delimiters still owed when the text ran out, in order, with
-        #: whether leading tabs are stripped before comparing (``<<-``).
-        self.open_delimiters: list[tuple[str, bool]] = []
-
-    # -- helpers ----------------------------------------------------------
-
-    def _peek(self, offset: int = 0) -> str:
-        index = self.pos + offset
-        return self.text[index] if index < len(self.text) else ""
-
-    @property
-    def _stage(self) -> _Stage:
-        return self._pipeline[-1]
-
-    def _end_stage(self) -> None:
-        if len(self._pipeline) < MAX_STAGES:
-            self._pipeline.append(_Stage())
-
-    def _end_statement(self, next_connector: str = ";") -> None:
-        stages = [s for s in self._pipeline if s.words or s.redirects or s.heredoc]
-        if stages and len(self.statements) < MAX_STATEMENTS:
-            self.statements.append((self._connector, stages))
-            self._connector = next_connector
-        elif not stages and next_connector != ";":
-            self._connector = next_connector
-        self._pipeline = [_Stage()]
-
-    # -- main loop --------------------------------------------------------
-
-    def run(self) -> list[tuple[str, list[_Stage]]]:
-        while self.pos < len(self.text):
-            ch = self._peek()
-
-            if ch == "\n":
-                self.pos += 1
-                self._end_statement()
-                self._read_heredoc_bodies()
-                continue
-            if ch in " \t\r":
-                self.pos += 1
-                continue
-            if ch == "#" and self._at_word_start():
-                while self.pos < len(self.text) and self._peek() != "\n":
-                    self.pos += 1
-                continue
-            if ch == ";" or (ch == "&" and self._peek(1) != "&" and self._peek(1) != ">"):
-                self.pos += 1
-                self._end_statement()
-                continue
-            if ch == "&" and self._peek(1) == "&":
-                self.pos += 2
-                self._end_statement("&&")
-                continue
-            if ch == "|" and self._peek(1) == "|":
-                self.pos += 2
-                self._end_statement("||")
-                continue
-            if ch == "|":
-                self.pos += 1
-                self._end_stage()
-                continue
-            if self._try_redirect():
-                continue
-
-            before = self.pos
-            word = self._read_word()
-            if word is not None and self._words < MAX_WORDS:
-                self._stage.words.append(word)
-                self._words += 1
-            if self.pos == before:
-                # Never stall on input this lexer does not model.
-                self.pos += 1
-
-        self._end_statement()
-        if self._pending_heredocs:
-            self.incomplete = True
-            self.open_delimiters.extend(
-                (p.delimiter, p.strip_tabs) for p in self._pending_heredocs
-            )
-        return self.statements
-
-    def _at_word_start(self) -> bool:
-        return self.pos == 0 or self.text[self.pos - 1] in " \t\n;|&"
-
-    def _try_redirect(self) -> bool:
-        """Consume a redirection operator and its target, if one starts here."""
-        text, pos = self.text, self.pos
-        fd = None
-        start = pos
-        if pos < len(text) and text[pos].isdigit() and pos + 1 < len(text) and text[pos + 1] in "<>":
-            # Only a digit that begins a word is a file descriptor.
-            if start == 0 or text[start - 1] in " \t\n;|&":
-                fd = int(text[pos])
-                pos += 1
-            else:
-                return False
-        if pos >= len(text) or text[pos] not in "<>&":
-            return False
-
-        if text.startswith("&>>", pos):
-            op, fd, pos = ">>", 1, pos + 3
-        elif text.startswith("&>", pos):
-            op, fd, pos = ">", 1, pos + 2
-        elif text[pos] == "&":
-            return False
-        elif text.startswith("<<<", pos):
-            op, pos = "<<<", pos + 3
-        elif text.startswith("<<-", pos):
-            op, pos = "<<-", pos + 3
-        elif text.startswith("<<", pos):
-            op, pos = "<<", pos + 2
-        elif text.startswith(">>", pos):
-            op, pos = ">>", pos + 2
-        elif text.startswith(">|", pos):
-            op, pos = ">", pos + 2
-        elif text.startswith(">&", pos) or text.startswith("<&", pos):
-            # fd duplication (2>&1): no file involved.
-            pos += 2
-            while pos < len(text) and (text[pos].isdigit() or text[pos] == "-"):
-                pos += 1
-            self.pos = pos
-            return True
-        elif text[pos] == ">":
-            op, pos = ">", pos + 1
-        else:
-            op, pos = "<", pos + 1
-
-        self.pos = pos
-        while self.pos < len(self.text) and self._peek() in " \t":
-            self.pos += 1
-        target = self._read_word()
-        if target is None:
-            return True
-
-        if op in ("<<", "<<-"):
-            # A delimiter is compared with the lines that follow as text; it
-            # is never expanded.
-            self._pending_heredocs.append(_Pending(self._stage, strip_markers(target), op == "<<-"))
-            return True
-        if fd is None:
-            fd = 0 if op in ("<", "<<<") else 1
-        self._stage.redirects.append(_Redirect(op, fd, target))
-        return True
-
-    def _read_heredoc_bodies(self) -> None:
-        """Consume the lines after a newline that belong to pending heredocs."""
-        for pending in self._pending_heredocs:
-            lines: list[str] = []
-            size = 0
-            terminated = False
-            while self.pos < len(self.text):
-                end = self.text.find("\n", self.pos)
-                if end == -1:
-                    line, self.pos = self.text[self.pos:], len(self.text)
-                else:
-                    line, self.pos = self.text[self.pos:end], end + 1
-                candidate = line.lstrip("\t") if pending.strip_tabs else line
-                if candidate.rstrip("\r") == pending.delimiter:
-                    terminated = True
-                    break
-                size += len(candidate) + 1
-                if size > MAX_OUTPUT_BYTES:
-                    continue
-                lines.append(candidate)
-            body = "".join(line + "\n" for line in lines)
-            pending.stage.heredoc = body.encode("utf-8", errors="surrogateescape")
-            if not terminated:
-                self.incomplete = True
-                self.open_delimiters.append((pending.delimiter, pending.strip_tabs))
-        self._pending_heredocs = []
-
-    def _read_word(self) -> Optional[str]:
-        """Read one shell word, removing quotes the way the shell would."""
-        out: list[str] = []
-        text = self.text
-        started = self.pos
-        has_glob = False
-        while self.pos < len(text):
-            # A run of ordinary characters is taken in one step. Character by
-            # character, a 256 KiB base64 argument was a quarter of a million
-            # trips round this loop, three times per command, on the event
-            # loop.
-            plain = _PLAIN_RUN.match(text, self.pos)
-            if plain:
-                out.append(plain.group(0))
-                self.pos = plain.end()
-                continue
-            ch = text[self.pos]
-            if ch in " \t\r\n;|&<>":
-                break
-            if self.mark and ch in "$`" and not text.startswith("$'", self.pos):
-                marker = self._read_expansion(quoted=False)
-                if marker is not None:
-                    out.append(marker)
-                    continue
-            if self.mark and ch in "*?[":
-                has_glob = True
-            if ch == "\\":
-                if self.pos + 1 < len(text):
-                    nxt = text[self.pos + 1]
-                    if nxt != "\n":
-                        out.append(nxt)
-                    self.pos += 2
-                else:
-                    self.pos += 1
-                continue
-            if ch == "'":
-                end = text.find("'", self.pos + 1)
-                if end == -1:
-                    end = len(text)
-                out.append(text[self.pos + 1:end])
-                self.pos = end + 1
-                continue
-            if ch == "$" and self.pos + 1 < len(text) and text[self.pos + 1] == "'":
-                end = self._find_ansi_c_end(self.pos + 2)
-                out.append(_ansi_c(text[self.pos + 2:end]))
-                self.pos = end + 1
-                continue
-            if ch == '"':
-                self.pos += 1
-                while self.pos < len(text) and text[self.pos] != '"':
-                    if text[self.pos] == "\\" and self.pos + 1 < len(text) and text[self.pos + 1] in '"\\$`\n':
-                        if text[self.pos + 1] != "\n":
-                            out.append(text[self.pos + 1])
-                        self.pos += 2
-                        continue
-                    if self.mark and text[self.pos] in "$`":
-                        marker = self._read_expansion(quoted=True)
-                        if marker is not None:
-                            out.append(marker)
-                            continue
-                    out.append(text[self.pos])
-                    self.pos += 1
-                self.pos += 1
-                continue
-            out.append(ch)
-            self.pos += 1
-        if self.pos == started:
-            return None
-        word = "".join(out)
-        return GLOB + word if has_glob else word
-
-    def _read_expansion(self, quoted: bool) -> Optional[str]:
-        """Consume ``$NAME``, ``${…}``, ``$(…)``, ``$((…))`` or backticks.
-
-        Returns the marker that stands for it, or None — with the position
-        untouched — when what is here is just a dollar sign or a backtick.
-        """
-        text, pos = self.text, self.pos
-
-        def marker(kind: str, body: str, end: int) -> str:
-            self.pos = end
-            return OPEN + (kind.upper() if quoted else kind) + body + CLOSE
-
-        if text[pos] == "`":
-            end = text.find("`", pos + 1)
-            if end == -1:
-                return None
-            return marker("c", text[pos + 1:end], end + 1)
-        if text.startswith("$((", pos):
-            end = text.find("))", pos + 3)
-            if end != -1:
-                return marker("a", text[pos + 3:end], end + 2)
-        if text.startswith("$(", pos):
-            end = self._matching_paren(pos + 1)
-            if end == -1:
-                return None
-            return marker("c", text[pos + 2:end], end + 1)
-        if text.startswith("${", pos):
-            end = text.find("}", pos + 2)
-            if end == -1:
-                return None
-            return marker("v", text[pos + 2:end], end + 1)
-        name = _VARIABLE_NAME.match(text, pos + 1)
-        if name:
-            return marker("v", name.group(0), name.end())
-        return None
-
-    def _matching_paren(self, start: int) -> int:
-        """Index of the ``)`` closing the ``(`` at ``start``, or -1."""
-        text = self.text
-        depth = 0
-        pos = start
-        while pos < len(text):
-            ch = text[pos]
-            if ch == "\\":
-                pos += 2
-                continue
-            if ch in "'\"":
-                closing = text.find(ch, pos + 1)
-                if closing == -1:
-                    return -1
-                pos = closing + 1
-                continue
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0:
-                    return pos
-            pos += 1
-        return -1
-
-    def _find_ansi_c_end(self, start: int) -> int:
-        pos = start
-        while pos < len(self.text):
-            if self.text[pos] == "\\":
-                pos += 2
-                continue
-            if self.text[pos] == "'":
-                return pos
-            pos += 1
-        return len(self.text)
+class _Full(Exception):
+    """The line writes more than is held for one."""
 
 
 # --------------------------------------------------------------------------
 # Escape handling
-# --------------------------------------------------------------------------
-
-
-_SIMPLE_ESCAPES = {
-    "a": b"\a", "b": b"\b", "e": b"\x1b", "E": b"\x1b", "f": b"\f",
-    "n": b"\n", "r": b"\r", "t": b"\t", "v": b"\v", "\\": b"\\",
-    "'": b"'", '"': b'"', "?": b"?",
-}
-
-
-def _to_bytes(text: str) -> bytes:
-    """Encode a word back to the bytes the shell would have had.
-
-    ``surrogateescape`` round-trips any byte an ANSI-C escape produced.
-    """
-    return text.encode("utf-8", errors="surrogateescape")
-
-
-def _ansi_c(body: str) -> str:
-    data = _interpret_escapes(_to_bytes(body), octal_prefix_zero=False)[0]
-    return data.decode("utf-8", errors="surrogateescape")
-
-
-def _interpret_escapes(data: bytes, octal_prefix_zero: bool) -> tuple[bytes, bool]:
-    """Interpret backslash escapes as ``echo -e`` / ``printf`` do.
-
-    Returns the bytes and whether a ``\\c`` asked for output to stop there.
-    ``echo -e`` writes octal as ``\\0nnn``; ``printf`` and ``$'…'`` as ``\\nnn``.
-    """
-    out = bytearray()
-    i, n = 0, len(data)
-    while i < n:
-        byte = data[i]
-        if byte != 0x5C or i + 1 >= n:  # backslash
-            out.append(byte)
-            i += 1
-            continue
-        esc = chr(data[i + 1])
-        if esc == "c":
-            return bytes(out), True
-        if esc == "x":
-            digits = re.match(rb"[0-9A-Fa-f]{1,2}", data[i + 2:i + 4])
-            if digits:
-                out.append(int(digits.group(0), 16))
-                i += 2 + len(digits.group(0))
-                continue
-            out += b"\\x"
-            i += 2
-            continue
-        if esc in ("u", "U"):
-            width = 4 if esc == "u" else 8
-            digits = re.match(rb"[0-9A-Fa-f]{1,%d}" % width, data[i + 2:i + 2 + width])
-            if digits:
-                try:
-                    out += chr(int(digits.group(0), 16)).encode("utf-8")
-                except (ValueError, OverflowError):
-                    pass
-                i += 2 + len(digits.group(0))
-                continue
-        if octal_prefix_zero and esc == "0":
-            digits = re.match(rb"[0-7]{0,3}", data[i + 2:i + 5])
-            out.append(int(digits.group(0) or b"0", 8) & 0xFF)
-            i += 2 + len(digits.group(0))
-            continue
-        if not octal_prefix_zero and esc in "01234567":
-            digits = re.match(rb"[0-7]{1,3}", data[i + 1:i + 4])
-            out.append(int(digits.group(0), 8) & 0xFF)
-            i += 1 + len(digits.group(0))
-            continue
-        if esc in _SIMPLE_ESCAPES:
-            out += _SIMPLE_ESCAPES[esc]
-            i += 2
-            continue
-        out += data[i:i + 2]
-        i += 2
-    return bytes(out), False
-
-
-# --------------------------------------------------------------------------
-# Command models
 # --------------------------------------------------------------------------
 
 
@@ -601,14 +173,35 @@ def _echo(args: list[str]) -> bytes:
     return data + (b"\n" if newline else b"")
 
 
-def _printf(args: list[str]) -> Optional[bytes]:
+_DASH_ESCAPE = re.compile(r"\\(\\|[xeEuU]|[1-7][0-7]{0,2})")
+
+
+def _echo_of_dash(args: list[str]) -> bytes:
+    """dash's ``echo``: always escapes, never ``\\x``, and only ``-n``.
+
+    ``-e`` it prints, and so does not write the bytes an echoloader means.
+    Those bytes are what the decoy is there for, so ``echo -ne '\\x7f'`` is
+    still answered as bash would.
+    """
+    if args and re.fullmatch(r"-[nE]*e[neE]*", args[0]) and any("\\" in a for a in args):
+        return _echo(args)
+    quiet = args[:1] == ["-n"]
+    text = _DASH_ESCAPE.sub(
+        lambda m: m[0] if m[1] == "\\" else f"\\0{m[1]}" if m[1].isdecimal() else f"\\\\{m[1]}", " ".join(args[quiet:]))
+    data, stop = _interpret_escapes(_to_bytes(text), octal_prefix_zero=True)
+    return data if stop or quiet else data + b"\n"
+
+
+def _printf(args: list[str], complaints: Optional[list[str]] = None) -> Optional[bytes]:
+    """bash's ``printf``; what it objects to is added to ``complaints``."""
+    complaints = [] if complaints is None else complaints
     if not args:
         return None
     fmt, rest = _to_bytes(args[0]), [_to_bytes(a) for a in args[1:]]
     out = bytearray()
     # printf reuses the format for as long as arguments remain and the format
     # actually consumes them; the pass count is bounded either way.
-    for _ in range(256 if rest else 1):
+    for _ in range(max(1, len(rest))):
         consumed_any = False
         i = 0
         while i < len(fmt):
@@ -635,32 +228,40 @@ def _printf(args: list[str]) -> Optional[bytes]:
             if byte == 0x25 and i + 1 < len(fmt):  # %
                 spec = _PRINTF_SPEC.match(fmt, i)
                 if not spec:
-                    out.append(byte)
-                    i += 1
-                    continue
-                conv = spec.group(1)
+                    begun = re.compile(rb"%[-+ #0']{0,32}(?:\*|\d{1,12})?(?:\.(?:\*|\d{0,12}))?[hlLjzt]{0,4}").match(fmt, i)
+                    wrong = fmt[begun.end():begun.end() + 1].decode("latin-1")
+                    complaints.append(f"`{wrong}': invalid format character" if wrong else
+                                      f"`{fmt[i:].decode('latin-1')[:40]}': missing format character")
+                    return bytes(out)
+                flags, width, precision, conv = spec.groups()
                 i += len(spec.group(0))
                 if conv == b"%":
                     out += b"%"
                     continue
+                given = []
+                for size in (width, precision):
+                    if size == b"*":
+                        size = rest.pop(0) if rest else b"0"
+                        if size.startswith(b"-"):
+                            flags, size = flags + b"-", size[1:]
+                    given.append(min(int(size), MAX_PRINTF_WIDTH) if size and size.isdigit() else None if size is None else 0)
                 value = rest.pop(0) if rest else b""
                 consumed_any = True
-                if conv == b"s":
-                    out += value
-                elif conv == b"b":
-                    decoded, stop = _interpret_escapes(value, octal_prefix_zero=True)
-                    out += decoded
+                if conv == b"b":
+                    value, stop = _interpret_escapes(value, octal_prefix_zero=True)
                     if stop:
+                        out += value
                         return bytes(out)
+                if conv == b"q":
+                    value = _quoted(value)
+                if conv in b"sbq":
+                    value = value if given[1] is None else value[:given[1]]
                 elif conv == b"c":
-                    out += value[:1]
+                    value = value[:1]
                 else:
-                    try:
-                        number = int(value or b"0", 0)
-                    except ValueError:
-                        number = 0
-                    formatted = {b"d": "%d", b"i": "%d", b"x": "%x", b"X": "%X", b"o": "%o"}[conv]
-                    out += (formatted % number).encode()
+                    value = _formatted(value, flags, given[1], conv, given[0] or 0, complaints)
+                pad = (given[0] or 0) - len(value)
+                out += value if pad <= 0 else value.ljust(given[0]) if b"-" in flags else value.rjust(given[0])
                 if len(out) > MAX_OUTPUT_BYTES:
                     return None
                 continue
@@ -671,12 +272,63 @@ def _printf(args: list[str]) -> Optional[bytes]:
     return bytes(out)
 
 
+def _quoted(value: bytes) -> bytes:
+    """``%q``: the text as it would have to be typed."""
+    if not value:
+        return b"''"
+    if re.search(rb"[\x00-\x1f\x7f]", value):
+        return b"$'" + value.replace(b"\\", b"\\\\").replace(b"'", b"\\'").replace(b"\n", b"\\n").replace(b"\t", b"\\t") + b"'"
+    return re.sub(rb"([^\w@%+=:,./-])", rb"\\\1", value)
+
+
+_WHOLE_NUMBER = re.compile(rb"\s*([-+]?)(0[xX][0-9a-fA-F]{1,16}|0[0-7]{0,22}|[1-9][0-9]{0,19})")
+_REAL_NUMBER = re.compile(rb"\s*[-+]?(?:[0-9]{1,40}(?:\.[0-9]{0,40})?|\.[0-9]{1,40})(?:[eE][-+]?[0-9]{1,3})?")
+
+
+def _formatted(value: bytes, flags: bytes, precision: Optional[int], conv: bytes, width: int,
+               complaints: list[str]) -> bytes:
+    """One numeric conversion, reading as much of ``value`` as is a number."""
+    whole = conv in b"diuxXo"
+    if value[:1] in (b"'", b'"'):
+        number: Union[int, float] = ord(value[1:].decode("utf-8", "replace")[:1] or "\0")
+    else:
+        match = (_WHOLE_NUMBER if whole else _REAL_NUMBER).match(value)
+        if match is None:
+            number = 0
+        elif whole:
+            digits = match.group(2)
+            base = 16 if digits[:2].lower() == b"0x" else 8 if digits[:1] == b"0" and len(digits) > 1 else 10
+            number = int(digits, base) * (-1 if match.group(1) == b"-" else 1)
+        else:
+            number = float(match.group())
+        if value and (match is None or match.end() != len(value)) and len(complaints) < 16:
+            complaints.append(f"{value[:200].decode('utf-8', 'surrogateescape')}: invalid number")
+    kept = "".join(c for c in "+ #0" if ord(c) in flags and not (c == "0" and (0x2D in flags or whole and precision is not None)))
+    size = "" if precision is None else f".{precision}"
+    if whole:
+        number = max(-1 << 63, min(int(number), (1 << 64) - 1))
+        if conv in b"uxXo":
+            number &= (1 << 64) - 1
+        shown = {b"i": "d", b"u": "d"}.get(conv, conv.decode())
+        text = f"%{kept}{width if '0' in kept else ''}{size}{shown}" % number
+        # Python writes 0o17 where C writes 017.
+        return text.replace("0o", "0", 1).encode()
+    if conv in b"aA":
+        return float(number).hex().encode()
+    if precision is not None:
+        size = f".{min(precision, 60)}"
+    return (f"%{kept}{width if '0' in kept else ''}{size}{conv.decode()}" % number).encode()
+
+
 def _escape_length(fmt: bytes, i: int) -> int:
     if i + 1 >= len(fmt):
         return 1
     esc = chr(fmt[i + 1])
     if esc == "x":
         digits = re.match(rb"[0-9A-Fa-f]{1,2}", fmt[i + 2:i + 4])
+        return 2 + (len(digits.group(0)) if digits else 0)
+    if esc in "uU":
+        digits = re.match(rb"[0-9A-Fa-f]{1,%d}" % (4 if esc == "u" else 8), fmt[i + 2:i + 10])
         return 2 + (len(digits.group(0)) if digits else 0)
     if esc in "01234567":
         digits = re.match(rb"[0-7]{1,3}", fmt[i + 1:i + 4])
@@ -767,16 +419,23 @@ class _Evaluator:
         env: Optional[dict[str, str]] = None,
         dirs: Optional[Directories] = None,
         substitute: Optional[Callable[[str], str]] = None,
+        functions: Optional[dict[str, Stage]] = None,
+        probe: Optional[Callable[[list[str], str], int]] = None,
+        held: Optional[list[int]] = None,
     ) -> None:
         self.cwd = cwd
         self.home = home
         self.read_file = read_file
         self.depth = depth
         self.result = Interpretation()
+        #: Bytes and writes held so far, by this line and the shells in it.
+        self.held = held if held is not None else [0, 0]
         self.shadow = False
+        self._locals: list[dict[str, Optional[str]]] = []
         #: Exit status of the last statement that ran, for ``&&`` and ``||``.
         #: Only what this module can know fails: a ``cd`` to somewhere that is
-        #: not there, and ``false``. Everything else is taken to succeed.
+        #: not there, ``false``, and with ``probe`` the tests that ask about
+        #: files. Everything else is taken to succeed.
         self.status = 0
         self._stage_status = 0
         self.previous_cwd: Optional[str] = None
@@ -787,8 +446,17 @@ class _Evaluator:
         self.dirs = _LineDirectories(dirs or AnyDirectory())
         self.substitute = substitute
         self.expander = (
-            Expander(self._lookup, substitute) if env is not None else None
+            Expander(self._lookup, substitute, assign=self._set_variable) if env is not None else None
         )
+        self.functions = dict(functions or {})
+        self.probe = probe
+        self.arguments: list[str] = []
+        self.walker = Walker(self, read_skipped=True)
+        #: What a compound command was given on standard input and ``read``
+        #: has not taken yet: ``… | while read x; do …; done``.
+        self._input: Optional[bytes] = None
+        #: What the client streamed for the line as a whole to read.
+        self.given: Optional[bytes] = None
         #: Files written earlier in this same line, visible to later stages:
         #: whole contents for a path this line (re)wrote, and for a path that
         #: existed before the line only the bytes appended to it. Appending
@@ -800,12 +468,21 @@ class _Evaluator:
     # -- variables ---------------------------------------------------------
 
     def _lookup(self, name: str) -> Optional[str]:
+        if name[:1] == "~":
+            return self.home if name == "~" else "/root" if name == "~root" else None
         if name == "PWD":
             return self.cwd
         if name == "HOME":
             return self.home
         if name == "?":
-            return str(self.status)
+            return str(self.walker.status)
+        if name in ("@", "*"):
+            return "".join(a + ARRAY_SEPARATOR for a in self.arguments)
+        if name == "#":
+            return str(len(self.arguments))
+        if name.isdecimal() and name != "0":
+            index = int(name) - 1
+            return self.arguments[index] if index < len(self.arguments) else None
         return (self.env or {}).get(name)
 
     def _set_variable(self, name: str, value: str) -> None:
@@ -835,71 +512,98 @@ class _Evaluator:
 
     # -- control flow ------------------------------------------------------
 
-    def run(self, statements: list[tuple[str, list[_Stage]]]) -> Interpretation:
+    def assign(self, name: str, value: str) -> None:
+        self._set_variable(name, value)
+
+    def arithmetic(self, expression: str) -> Optional[int]:
+        return evaluate_arithmetic(expression, self._lookup, self._set_variable)
+
+    def push(self) -> tuple:
+        return self.cwd, self.previous_cwd, None if self.env is None else dict(self.env)
+
+    def pop(self, saved: tuple) -> None:
+        self.cwd, self.previous_cwd, self.env = saved
+
+    def call(self, arguments: list[str]) -> list[str]:
+        before, self.arguments = self.arguments, arguments
+        self._locals.append({})
+        return before
+
+    def end_call(self, saved: list[str]) -> None:
+        self.arguments = saved
+        for name, value in self._locals.pop().items():
+            if self.env is not None:
+                self.env.pop(name, None) if value is None else self.env.__setitem__(name, value)
+
+    def run(self, statements: Statements) -> Interpretation:
+        try:
+            with deadline(WORK_SECONDS):
+                self.result.stdout = self._walk(self.walker.run(statements))
+        except (_Full, Overrun):
+            # What was read so far stands.
+            self.result.stdout = None
+            self._local.clear()
+        return self.result
+
+    def _walk(self, walk) -> Optional[bytes]:
+        """Take a walk to its end; return what it prints, if that is known."""
         stdout = bytearray()
         known = True
-        if self.expander is not None:
-            ops = compile_program(statements)
-        else:
-            ops = [("run", connector, pipeline) for connector, pipeline in statements]
-        walker = ProgramWalker(ops, self._words, self._set_variable)
-        while True:
-            step = walker.next(self.status)
-            if step is None:
-                break
-            connector, pipeline = step
+
+        def run(step: Run) -> int:
+            nonlocal known
             # A branch the shell would skip — the right of `||` after a
-            # success, the right of `&&` after a failure — is still read for
-            # what it carries: `wget … || echo -ne … > f` holds the payload
-            # in the fallback. But it must not move the working directory,
-            # set a variable or print anything.
-            self.shadow = (connector == "||" and self.status == 0) or (
-                connector == "&&" and self.status != 0
-            )
+            # success, the right of `&&` after a failure, an `else` not
+            # taken — is still read for what it carries: `wget … || echo -ne
+            # … > f` holds the payload in the fallback. But it must not move
+            # the working directory, set a variable or print anything.
+            before, self.shadow = self.shadow, self.shadow or step.skipped
             self._stage_status = 0
-            printed = self._pipeline(pipeline)
-            if self.shadow:
-                continue
-            self.status = self._stage_status
+            printed = self._pipeline(step.stages)
+            skipped, self.shadow = self.shadow, before
+            if skipped:
+                return 0
             if printed is None:
                 known = False
             elif known:
-                stdout += printed
-        self.result.stdout = bytes(stdout) if known else None
-        return self.result
+                stdout.extend(printed)
+            return self._stage_status
 
-    def _pipeline(self, stages: list[_Stage]) -> Optional[bytes]:
+        def expand(step: Expand) -> list[str]:
+            return [self._text(w) for w in step.words] if step.whole else self._words(step.words)
+
+        drive(walk, run, expand)
+        return bytes(stdout) if known else None
+
+    def _pipeline(self, stages: list[Stage]) -> Optional[bytes]:
         """Run one pipeline; return what reaches the terminal."""
         data: Optional[bytes] = b""
         method = ""
         for index, stage in enumerate(stages):
             piped_in = data if index > 0 else None
             self._stage_status = 0
-            data, method = self._stage(stage, piped_in, method)
+            if stage.body is not None or self.walker.is_call(stage):
+                data = self._compound(stage, piped_in, apart=len(stages) > 1)
+            else:
+                data, method = self._stage(stage, piped_in, method)
             data = self._apply_redirects(stage, data, method)
         return data
 
-    def _stage(
-        self, stage: _Stage, piped_in: Optional[bytes], method: str
-    ) -> tuple[Optional[bytes], str]:
-        words = self._words(stage.words)
-        assignments = []
-        while words and ASSIGNMENT.match(words[0]):
-            assignments.append(words.pop(0))
-        if assignments and not words:
-            # `NAME=value` on its own sets a shell variable; in front of a
-            # command it only applies to that command, which nothing here
-            # reads.
-            for assignment in assignments:
-                name, value = ASSIGNMENT.match(assignment).groups()
-                self._set_variable(name, value)
-        while words and words[0] in TRANSPARENT_PREFIXES:
-            words.pop(0)
-        if words and words[0] == "timeout" and len(words) > 2:
-            words = words[2:]
-        if words and posixpath.basename(words[0]) == "busybox" and len(words) > 1:
-            words = words[1:]
+    def _compound(self, stage: Stage, piped_in: Optional[bytes], apart: bool) -> Optional[bytes]:
+        """A group, loop or function call inside a pipeline or redirected."""
+        saved = self.push() if apart else None
+        before = self._input
+        given, _method = self._stdin(stage, piped_in, "")
+        if given is not None:
+            self._input = given
+        try:
+            return self._walk(self.walker.nested(stage))
+        finally:
+            self._input = before
+            if saved is not None:
+                self.pop(saved)
 
+    def _stdin(self, stage: Stage, piped_in: Optional[bytes], method: str) -> tuple[Optional[bytes], str]:
         stdin = piped_in
         if stage.heredoc is not None:
             stdin, method = stage.heredoc, "heredoc"
@@ -908,6 +612,33 @@ class _Evaluator:
                 stdin, method = _to_bytes(self._text(redirect.target)) + b"\n", "herestring"
             elif redirect.op == "<" and redirect.fd == 0:
                 stdin = self.read(self._text(redirect.target))
+        return stdin, method
+
+    def _stage(
+        self, stage: Stage, piped_in: Optional[bytes], method: str
+    ) -> tuple[Optional[bytes], str]:
+        words = self._words(stage.words)
+        assignments = []
+        while words and split_assignment(words[0], self._lookup):
+            assignments.append(words.pop(0))
+        if assignments and not words:
+            # `NAME=value` on its own sets a shell variable; in front of a
+            # command it only applies to that command, which nothing here
+            # reads.
+            for assignment in assignments:
+                self._set_variable(*split_assignment(assignment, self._lookup))
+        while words and words[0] in TRANSPARENT_PREFIXES:
+            words.pop(0)
+        if words and words[0] == "timeout" and len(words) > 2:
+            words = words[2:]
+        if words and posixpath.basename(words[0]) == "busybox" and len(words) > 1:
+            words = words[1:]
+
+        stdin, method = self._stdin(stage, piped_in, method)
+        if stdin is None and self._input is not None:
+            stdin = self._input
+            if self._input is self.given:
+                method = "stdin"
 
         if not words:
             return stdin, method
@@ -937,9 +668,14 @@ class _Evaluator:
             return b"", method
         if name in ("export", "declare", "local", "readonly"):
             for arg in args:
-                match = ASSIGNMENT.match(arg)
+                own = re.match(r"[A-Za-z_]\w*", arg)
+                if own and self._locals and name in ("local", "declare"):
+                    self._locals[-1].setdefault(own.group(), (self.env or {}).get(own.group()))
+                match = split_assignment(arg, self._lookup)
                 if match:
-                    self._set_variable(match.group(1), match.group(2))
+                    self._set_variable(*match)
+                elif own and any(re.fullmatch(r"-\w*A\w*", a) for a in args):
+                    self._set_variable(own.group(), EMPTY_MAP)
             return b"", method
         if name == "unset":
             if self.env is not None and not self.shadow:
@@ -948,6 +684,15 @@ class _Evaluator:
             return b"", method
         if name == "false":
             self._stage_status = 1
+            return b"", method
+        if name == "read":
+            self._read(args, stdin)
+            return b"", method
+        if name in ("[", "test", "[["):
+            self._stage_status = self._test(words)
+            return b"", method
+        if name in ("((", "let"):
+            self._stage_status = int(not self.arithmetic(" ".join(args)))
             return b"", method
         if name == "echo":
             return _echo(args), "echo"
@@ -971,6 +716,25 @@ class _Evaluator:
                     return None, method
                 parts.append(content)
             return b"".join(parts), method or "cat"
+        if name == "head":
+            return self._head(args, stdin), method
+        if name == "dd":
+            source = stdin
+            target = None
+            for arg in args:
+                key, _equals, value = arg.partition("=")
+                if key == "if":
+                    source = self.read(value)
+                elif key == "of":
+                    target = value
+            if target is None:
+                return source, method
+            self._write(target, source, False, method or "dd")
+            return b"", method
+        if name in ("tar", "cpio") and method == "stdin" and stdin:
+            # An archive unpacked as it arrives; the archive is the evidence.
+            self.result.executions.append(Execution(content=stdin, interpreter=name, method="stdin"))
+            return None, method
         if name == "base64":
             flags = [a for a in args if a.startswith("-")]
             decode = any(f in ("-d", "--decode", "-D") or re.fullmatch(r"-[a-zA-Z]*d[a-zA-Z]*", f) for f in flags)
@@ -1003,6 +767,57 @@ class _Evaluator:
             return b"", method
         return None, method
 
+    def _head(self, args: list[str], stdin: Optional[bytes]) -> Optional[bytes]:
+        """``head -c N``: how a loader that knows the size takes a payload."""
+        size = lines = None
+        files = []
+        position = 0
+        while position < len(args):
+            arg = args[position]
+            if arg[:2] in ("-c", "-n"):
+                value = arg[2:]
+                if not value:
+                    position += 1
+                    value = args[position] if position < len(args) else ""
+                if not value.isdecimal():
+                    return None
+                if arg[1] == "c":
+                    size = int(value[:12])
+                else:
+                    lines = int(value[:9])
+            elif re.fullmatch(r"-\d{1,9}", arg):
+                lines = int(arg[1:])
+            elif not arg.startswith("-"):
+                files.append(arg)
+            position += 1
+        data = self.read(files[0]) if files else stdin
+        if data is None or len(files) > 1:
+            return None
+        if size is not None:
+            if self._input is not None and data is self._input:
+                self._input = data[size:]
+            return data[:size]
+        return b"".join(data.splitlines(keepends=True)[: 10 if lines is None else lines])
+
+    def _read(self, args: list[str], stdin: Optional[bytes]) -> None:
+        """``read a b``: take one line of the input into variables."""
+        if not stdin:
+            self._stage_status = 1
+            return
+        line, _newline, rest = stdin.partition(b"\n")
+        if self._input is not None:
+            self._input = rest
+        for name, value in read_fields(args, line.decode("utf-8", "surrogateescape"), self._lookup("IFS")):
+            self._set_variable(name, value)
+
+    def _test(self, words: list[str]) -> int:
+        if len(words) == 4 and words[1] in ("-f", "-e", "-s", "-r", "-x", "-w", "-a"):
+            path = self.resolve(words[2])
+            if path in self._local or path in self._appended:
+                # Written earlier on this line; the session does not know yet.
+                return 0
+        return self.probe(words, self.cwd) if self.probe is not None else 0
+
     def _interpreter(
         self, name: str, args: list[str], stdin: Optional[bytes], method: str
     ) -> tuple[Optional[bytes], str]:
@@ -1012,6 +827,7 @@ class _Evaluator:
                 nested = interpret(
                     args[index + 1], self.cwd, self.home, self.read, self.depth + 1,
                     env=self.env, dirs=self.dirs, substitute=self.substitute,
+                    functions=self.functions, probe=self.probe, held=self.held,
                 )
                 self.result.writes.extend(nested.writes)
                 self.result.executions.extend(nested.executions)
@@ -1026,25 +842,34 @@ class _Evaluator:
         return None, method
 
     def _apply_redirects(
-        self, stage: _Stage, data: Optional[bytes], method: str
+        self, stage: Stage, data: Optional[bytes], method: str
     ) -> Optional[bytes]:
         for redirect in stage.redirects:
+            if redirect.op == ">&" and redirect.fd == 1 and redirect.target != "1":
+                # Sent to standard error or closed: not what a pipe reads.
+                data = b""
+                continue
             if redirect.fd != 1 or redirect.op not in (">", ">>"):
                 continue
-            self._write(self._text(redirect.target), data, redirect.op == ">>", method)
+            self._write(self._text(redirect.target), data, redirect.op == ">>", method, redirect.at)
             data = b""
         return data
 
     def _write(
-        self, target: str, data: Optional[bytes], append: bool, method: str
+        self, target: str, data: Optional[bytes], append: bool, method: str,
+        at: int = -1,
     ) -> None:
         if data is None or not target:
             return
         path = self.resolve(target)
-        if path in _DISCARD_TARGETS or (path.startswith(("/dev/", "/proc/", "/sys/")) and not path.startswith("/dev/shm/")):
+        if path in _DISCARD_TARGETS or names_device(path):
             return
         if len(data) > MAX_OUTPUT_BYTES:
             return
+        self.held[0] += len(data)
+        self.held[1] += 1
+        if self.held[0] > MAX_HELD_BYTES or self.held[1] > MAX_HELD_WRITES:
+            raise _Full
         # Appends extend a buffer in place; nothing here reads the file that
         # is being appended to, let alone copies it.
         if not append:
@@ -1057,7 +882,7 @@ class _Evaluator:
             if len(buffer) + len(data) <= MAX_OUTPUT_BYTES:
                 buffer += data
         self.result.writes.append(
-            Write(path=path, content=data, append=append, method=method or "redirect")
+            Write(path=path, content=data, append=append, method=method or "redirect", at=at, skipped=self.shadow)
         )
 
 
@@ -1070,6 +895,10 @@ def interpret(
     env: Optional[dict[str, str]] = None,
     dirs: Optional[Directories] = None,
     substitute: Optional[Callable[[str], str]] = None,
+    functions: Optional[dict[str, Stage]] = None,
+    probe: Optional[Callable[[list[str], str], int]] = None,
+    stdin: Optional[bytes] = None,
+    held: Optional[list[int]] = None,
 ) -> Interpretation:
     """Work out what a command line writes, without running any of it.
 
@@ -1077,76 +906,139 @@ def interpret(
     the starting values (it is copied, not modified). ``dirs`` says which
     directories exist, so a ``cd`` fails here exactly when the emulator's
     does. ``substitute`` evaluates ``$(…)``; without it the text is kept as
-    typed. With none of the three the line is read literally and every
-    ``cd`` works.
+    typed. ``functions`` are the ones defined earlier in the session, and
+    ``probe`` answers ``[ … ]`` for a working directory. With none of them
+    the line is read literally, every statement in it once, and every ``cd``
+    works.
+
+    A line the shell would refuse to parse is read for what it holds all the
+    same: a payload cut short is still a payload.
     """
-    statements = _Lexer(command_line, mark=env is not None).run()
+    statements = split_loosely(command_line) if env is None else read(command_line, mark=True)
     evaluator = _Evaluator(
         cwd, home, read_file or (lambda _path: None), depth,
-        env=env, dirs=dirs, substitute=substitute,
+        env=env, dirs=dirs, substitute=substitute, functions=functions, probe=probe, held=held,
     )
+    evaluator.given = evaluator._input = stdin
     return evaluator.run(statements)
+
+
+def read_fields(args: list[str], line: str, separators: Optional[str] = None) -> list[tuple[str, str]]:
+    """What ``read args`` assigns for one line of input."""
+    names = []
+    skip = False
+    if not any(a.startswith("-") and "r" in a for a in args):
+        line = re.sub(r"\\(.)", r"\1", line)
+    array = next((args[i + 1] for i, a in enumerate(args[:-1]) if re.fullmatch(r"-\w*a", a)), None)
+    if array is not None:
+        return [(array, "".join(f + ARRAY_SEPARATOR for f in split_fields(line, separators)))]
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg.startswith("-") and len(arg) > 1:
+            # -d, -n, -p, -t and friends take a value, attached or not.
+            skip = arg[-1] in "adinNptu"
+        else:
+            names.append(arg)
+    names = [n for n in names[:16] if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n)]
+    if not names:
+        return [("REPLY", line)]
+    fields = split_fields(line, separators, len(names))
+    return [(n, fields[i] if i < len(fields) else "") for i, n in enumerate(names)]
 
 
 def needs_continuation(command_line: str) -> bool:
     """Whether bash would keep reading lines before running this.
 
-    True while a heredoc is open. An interactive session receives a pasted or
-    piped script one line at a time, so without this the body of every
-    ``cat > f << EOF`` would be dispatched as separate commands and lost.
+    True while a here-document, a quote or a compound command is open. An
+    interactive session receives a pasted or piped script one line at a time,
+    so without this the body of every ``cat > f << EOF`` would be dispatched
+    as separate commands and lost.
     """
-    lexer = _Lexer(command_line)
-    lexer.run()
-    return lexer.incomplete
+    parsed = parse(command_line)
+    return parsed.incomplete or (parsed.problem is not None and parsed.problem.unfinished)
 
 
 def open_heredoc_delimiters(command_line: str) -> list[tuple[str, bool]]:
     """The heredoc delimiters a command line is still waiting for, in order."""
-    lexer = _Lexer(command_line)
-    lexer.run()
-    return list(lexer.open_delimiters) if lexer.incomplete else []
+    parsed = parse(command_line)
+    return list(parsed.open_delimiters) if parsed.incomplete else []
 
 
 class HeredocBuffer:
-    """Lines of a command whose heredoc has not closed yet.
+    """Lines of a command bash has not finished reading.
 
     The interactive shell used to re-lex the whole accumulated text on every
-    new line to ask whether the heredoc was still open, which made a body of
-    L lines cost L²/2 work on the event loop every other connection shares:
-    twenty thousand blank lines after ``cat > x <<EOF`` froze the engine for
-    minutes. The delimiters are now worked out once, when the heredoc opens,
-    and each new line is compared against the next one owed.
+    new line to ask whether the here-document was still open, which made a
+    body of L lines cost L²/2 work on the event loop every other connection
+    shares: twenty thousand blank lines after ``cat > x <<EOF`` froze the
+    engine for minutes. The delimiters are now worked out once, when the
+    here-document opens, and each new line is compared against the next one
+    owed. An open quote or loop is parsed again only on a line that could
+    close it, and only so much of that is done before the text is run as it
+    stands.
     """
 
-    #: Lines one heredoc may run to before it is closed by force. Droppers
-    #: that arrive this way are a few hundred lines; the byte cap below is
-    #: the real bound on content.
+    #: Lines one here-document may run to before it is closed by force.
+    #: Droppers that arrive this way are a few hundred lines; the byte cap
+    #: below is the real bound on content.
     MAX_LINES = 5000
+    #: Characters that may be parsed again, in total, looking for the end.
+    MAX_REPARSED = 4 * 1024 * 1024
 
     def __init__(self, first_line: str, max_bytes: int) -> None:
         self._lines = [first_line]
         self._size = len(first_line) + 1
         self._max_bytes = max_bytes
-        self._delimiters = open_heredoc_delimiters(first_line)
+        self._reparsed = 0
+        self._delimiters: list[tuple[str, bool]] = []
+        #: What a line must hold to be worth parsing for, or None when
+        #: nothing but here-documents is open.
+        self._closers: Optional[tuple[str, ...]] = None
+        self._look()
+
+    def _look(self) -> None:
+        """Parse what there is, to see what is still open."""
+        text = self.text()
+        self._reparsed += len(text)
+        parsed = parse(text)
+        self._delimiters = list(parsed.open_delimiters) if parsed.incomplete else []
+        problem = parsed.problem
+        if problem is None or not problem.unfinished:
+            self._closers = None
+        elif problem.kind == "match":
+            self._closers = (problem.detail,)
+        elif re.search(r"(?:\||&&)\s*$", text):
+            self._closers = ("",)
+        else:
+            self._closers = ("done", "fi", "esac", "}", ")")
 
     @property
     def open(self) -> bool:
         """Whether bash would still be reading lines."""
-        return bool(self._delimiters) and not self.exhausted
+        return (bool(self._delimiters) or self._closers is not None) and not self.exhausted
 
     @property
     def exhausted(self) -> bool:
-        return len(self._lines) >= self.MAX_LINES or self._size >= self._max_bytes
+        return (
+            len(self._lines) >= self.MAX_LINES or self._size >= self._max_bytes
+            or self._reparsed >= self.MAX_REPARSED
+        )
 
     def feed(self, line: str) -> None:
         self._lines.append(line)
         self._size += len(line) + 1
-        if not self._delimiters:
-            return
-        delimiter, strip_tabs = self._delimiters[0]
-        candidate = line.lstrip("\t") if strip_tabs else line
-        if candidate.rstrip("\r") == delimiter:
-            self._delimiters.pop(0)
+        if self._delimiters:
+            delimiter, strip_tabs = self._delimiters[0]
+            candidate = line.lstrip("\t") if strip_tabs else line
+            if candidate.rstrip("\r") == delimiter:
+                self._delimiters.pop(0)
+                if not self._delimiters and self._closers is not None:
+                    self._look()
+        elif self._closers is not None and (
+            any(closer in line for closer in self._closers) or "<<" in line
+        ):
+            self._look()
 
     def text(self) -> str:
         return "\n".join(self._lines)

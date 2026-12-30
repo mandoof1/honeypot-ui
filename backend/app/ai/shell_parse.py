@@ -28,11 +28,17 @@ MAX_LINE_CHARS = 8192
 MAX_WORDS = 128
 MAX_WORD_CHARS = 2048
 #: Simple commands produced from one recorded line, nested ones included.
-MAX_COMMANDS_PER_LINE = 64
+#: Above what fits in ``MAX_LINE_CHARS``, so that nothing can be hidden behind
+#: a row of harmless commands; it bounds what nesting can add.
+MAX_COMMANDS_PER_LINE = 5000
+#: Commands remembered as writing into one pipe or substitution.
+MAX_SOURCES = 8
 #: ``sh -c "sh -c '...'"`` and ``$(...)`` nesting that is followed.
 MAX_DEPTH = 3
 #: Variables remembered across a session, and the length of each value.
 MAX_VARIABLES = 64
+#: ``( ( ( …``: open groups that are followed.
+MAX_GROUPS = 64
 MAX_VARIABLE_CHARS = 1024
 
 _OPERATOR_CHARS = "|&;\n"
@@ -65,6 +71,16 @@ _WRAPPERS: Dict[str, frozenset] = {
 SHELLS = frozenset({"sh", "bash", "dash", "ash", "zsh", "ksh"})
 _SUDO_VALUE_OPTIONS = frozenset({"-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D"})
 _DECLARATIONS = frozenset({"export", "declare", "local", "readonly", "typeset"})
+#: Words that open a compound command, stand inside one, and close one. The
+#: command that follows is what runs: "do wget http://..." is a wget.
+_OPENERS = frozenset({"{", "if", "while", "until"})
+_LOOPS = frozenset({"for", "select", "case"})
+_INNER = frozenset({"then", "do", "else", "elif", "!"})
+_CLOSERS = frozenset({"}", "fi", "done", "esac"})
+#: Programs that run what they read when they are given no script.
+INTERPRETERS = re.compile(r"(?:python[\d.]*|perl[\d.]*|php[\d.]*|ruby|node|lua)$")
+#: Where the reader notes that a word was, or held, a substitution's output.
+_SUBSTITUTED = "/dev/fd/63"
 
 
 @dataclass
@@ -89,6 +105,10 @@ class Command:
     #: "echo | sh".
     via: str = ""
     depth: int = 0
+    #: The commands whose output it reads through a pipe, and those whose
+    #: output it runs as a script: "bash <(curl ...)", "sh -c \"$(curl ...)\"".
+    sources: List["Command"] = field(default_factory=list, repr=False, compare=False)
+    runs_output_of: List["Command"] = field(default_factory=list, repr=False, compare=False)
 
     @property
     def name(self) -> str:
@@ -114,6 +134,19 @@ class _Raw:
     pipe_out: bool = False
     start: int = 0
     end: int = 0
+    #: Positions, in the reader's list, of the commands piped into this one.
+    sources: List[int] = field(default_factory=list)
+
+
+@dataclass
+class _Group:
+    """An open ``( … )``, ``{ … }``, loop or condition."""
+
+    bracket: bool
+    #: Position of its first command in the reader's list.
+    first: int
+    #: What is piped into the group as a whole.
+    sources: List[int]
 
 
 class ShellSession:
@@ -217,6 +250,10 @@ class _Reader:
         self._has_word = False
         #: Where the next redirection target goes: "w", "r" or "".
         self._redirect = ""
+        self._groups: List[_Group] = []
+        #: The commands of the group that has just closed: a pipe right after
+        #: it carries the output of all of them.
+        self._closed: List[int] = []
 
     # -- word assembly ------------------------------------------------------
 
@@ -238,11 +275,58 @@ class _Reader:
         self._redirect = ""
         current = self._current
         current.end = position
+        self._enter_and_leave(current)
         self._remember_assignments(current)
+        writing: List[int] = []
         if current.words or current.writes or current.reads or current.nested:
             current.pipe_out = pipe
+            current.sources = current.sources or self._fed()
+            current.pipe_in = current.pipe_in or bool(current.sources)
+            writing = [len(self.commands)]
             self.commands.append(current)
-        self._current = _Raw(pipe_in=pipe, start=position + 1)
+        if pipe:
+            writing = self._closed or writing
+            for index in writing:
+                self.commands[index].pipe_out = True
+        self._closed = []
+        self._current = _Raw(pipe_in=pipe, start=position + 1, sources=writing[-MAX_SOURCES:] if pipe else [])
+
+    def _fed(self) -> List[int]:
+        """What is piped into the innermost group that has anything piped in."""
+        return next((group.sources for group in reversed(self._groups) if group.sources), [])
+
+    def _open(self, bracket: bool, sources: List[int]) -> None:
+        if len(self._groups) < MAX_GROUPS:
+            self._groups.append(_Group(bracket, len(self.commands), sources))
+
+    def _close(self, bracket: bool) -> None:
+        # The ")" of a case pattern closes nothing.
+        if self._groups and self._groups[-1].bracket == bracket:
+            group = self._groups.pop()
+            self._closed = [
+                index for index in range(group.first, len(self.commands)) if not self.commands[index].pipe_out
+            ][-MAX_SOURCES:]
+
+    def _enter_and_leave(self, command: _Raw) -> None:
+        """Take the shell's own words off the front of a command."""
+        words = command.words
+        while words:
+            word = words[0]
+            if word in _OPENERS:
+                self._open(False, command.sources)
+            elif word in _LOOPS and len(words) > 1:
+                self._open(False, command.sources)
+                if word != "case" and words[2:3] == ["in"] and len(words) > 3:
+                    # The body is read once, with the first value.
+                    self.session.assign(words[1], words[3])
+                words = []
+                break
+            elif word in _CLOSERS:
+                self._close(False)
+            elif word not in _INNER:
+                break
+            words = words[1:]
+        command.words = words
 
     def _remember_assignments(self, command: _Raw) -> None:
         """Record ``NAME=value`` as soon as its command ends.
@@ -324,10 +408,19 @@ class _Reader:
                 if i < n and ch != "\n" and text[i] in "|&;":
                     i += 1
                 self._current.start = i
-            elif ch in "()":
-                # Subshell grouping: the commands inside run as usual.
+            elif ch == "(":
+                # Subshell grouping: the commands inside run as usual, and
+                # read what is piped into the whole.
+                sources = [] if self._has_word or self._current.words else self._current.sources
                 self._end_command(i)
+                self._open(True, sources)
                 i += 1
+                self._current.start = i
+            elif ch == ")":
+                self._end_command(i)
+                self._close(True)
+                i += 1
+                self._current.start = i
             else:
                 run = _PLAIN.match(text, i)
                 if run is None:
@@ -416,6 +509,13 @@ class _Reader:
 
     def _redirection(self, i: int) -> int:
         text, n = self.text, len(self.text)
+        if text.startswith("(", i + 1) and not self._has_word:
+            # "<(command)": the command runs, and its output is read from a
+            # file whose name is put here.
+            end = _matching_paren(text, i + 2)
+            self._current.nested.append(text[i + 2 : end - 1])
+            self._add(_SUBSTITUTED)
+            return end
         # "2>" names a file descriptor, not an argument.
         if self._has_word and all(c in "0123456789" for c in "".join(self._word)):
             self._word, self._has_word = [], False
@@ -482,24 +582,44 @@ def parse_line(
     text = bounded_line(text or "")
     commands: List[Command] = []
     raws = _Reader(text, session).read()
+    #: What each raw command turned out to run, once its wrappers were off.
+    ran: List[Optional[Command]] = []
 
     for index, raw in enumerate(raws):
         words = _brace_expand(raw.words)
         snippet = text[raw.start : raw.end].strip()[:400]
-        commands.extend(_unwrap(words, raw, line, snippet, depth, via, session))
+        unwrapped = list(_unwrap(words, raw, line, snippet, depth, via, session))
+        own = [command for command in unwrapped if command.depth == depth]
+        sources = [ran[i] for i in raw.sources if i < index and ran[i] is not None]
+        for command in own:
+            command.sources = sources
+            if _reads_script(command.argv):
+                command.runs_output_of = sources
+        ran.append(own[-1] if own else None)
+        commands.extend(unwrapped)
 
         # "echo <text> | sh" runs the text.
         if (
             raw.pipe_out and words and depth < MAX_DEPTH and index + 1 < len(raws)
             and _base(words[0]) in ("echo", "printf")
-            and _runs_stdin(raws[index + 1].words)
+            and _reads_script(_unwrapped(raws[index + 1].words))
         ):
             script = " ".join(w for w in words[1:] if not w.startswith("-"))
             commands.extend(parse_line(script, line, session, depth + 1, "echo | sh"))
 
         if depth < MAX_DEPTH:
             for inner in raw.nested[:8]:
-                commands.extend(parse_line(inner, line, session, depth + 1, "$()"))
+                produced = parse_line(inner, line, session, depth + 1, "$()")
+                if own:
+                    # Whatever the last commands there write is what is read.
+                    writers = [c for c in produced if c.depth == depth + 1 and not c.pipe_out][-MAX_SOURCES:]
+                    if _runs_substitution(own[-1].argv):
+                        own[-1].runs_output_of = own[-1].runs_output_of + writers
+                    elif _SUBSTITUTED in own[-1].argv or raw.reads == [_SUBSTITUTED]:
+                        own[-1].sources = own[-1].sources + writers
+                        if _reads_script(own[-1].argv):
+                            own[-1].runs_output_of = own[-1].sources
+                commands.extend(produced)
 
         if len(commands) >= MAX_COMMANDS_PER_LINE:
             break
@@ -507,16 +627,51 @@ def parse_line(
     return commands[:MAX_COMMANDS_PER_LINE]
 
 
-def _runs_stdin(words: List[str]) -> bool:
-    """Whether a command is a shell reading its script from the pipe."""
+def _unwrapped(words: List[str]) -> List[str]:
     words = _brace_expand(words)
-    while words and _base(words[0]) in ("sudo", "doas", "nohup", "exec", "env", "command"):
+    while words and _base(words[0]) in ("sudo", "doas", "nohup", "exec", "env", "command", "busybox"):
         words = words[1:]
-    if not words or _base(words[0]) not in SHELLS:
+        while words and words[0].startswith("-"):
+            words = words[1:]
+    return words
+
+
+def _reads_script(argv: List[str]) -> bool:
+    """Whether a command takes its script from what is piped into it."""
+    if not argv:
         return False
-    # "sh script.sh" and "sh -c ..." take their script from elsewhere.
-    rest = words[1:]
-    return rest == ["-"] or all(word.startswith("-") and "c" not in word for word in rest)
+    name, rest = _base(argv[0]), argv[1:]
+    if name in SHELLS:
+        # "sh script.sh" and "sh -c ..." take their script from elsewhere;
+        # "sh -s -- arguments" does not.
+        for word in rest:
+            if not word.startswith("-") or word == "--":
+                return False
+            if word == "-":
+                return True
+            if not word.startswith("--"):
+                if "c" in word:
+                    return False
+                if "s" in word:
+                    return True
+        return True
+    if INTERPRETERS.fullmatch(name):
+        return not rest or rest[0] == "-"
+    return name in (".", "source") and rest[:1] in (["/dev/stdin"], ["-"])
+
+
+def _runs_substitution(argv: List[str]) -> bool:
+    """Whether a command runs what a substitution on its line printed."""
+    if not argv:
+        return False
+    name, rest = _base(argv[0]), argv[1:]
+    if name == "eval":
+        return not "".join(rest).strip()
+    if name in SHELLS or name in (".", "source") or INTERPRETERS.fullmatch(name):
+        operand = next((word for word in rest if not word.startswith("-")), None)
+        # An empty word is what a quoted "$(...)" leaves here.
+        return operand is not None and operand in ("", _SUBSTITUTED)
+    return False
 
 
 def _unwrap(
