@@ -79,6 +79,37 @@ def prune_directory(
     return removed
 
 
+def prune_to_size(directory: str, max_bytes: int, only: Optional[Callable[[str], bool]] = None) -> int:
+    """Delete the oldest files until the rest take no more than ``max_bytes``.
+
+    Age alone let whoever connects decide how much is kept: files of sixteen
+    megabytes, as many as they care to send in a month.
+    """
+    held = []
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if (entry.is_file(follow_symlinks=False) and (only is None or only(entry.name))
+                        and not entry.name.startswith(PROTECTED_PREFIXES) and not entry.name.endswith(".part")):
+                    found = entry.stat(follow_symlinks=False)
+                    held.append((found.st_mtime, found.st_size, entry.path))
+    except OSError:
+        return 0
+    total, removed = sum(size for _when, size, _path in held), 0
+    for _when, size, path in sorted(held):
+        if total <= max_bytes:
+            break
+        try:
+            os.unlink(path)
+        except OSError:
+            continue
+        total -= size
+        removed += 1
+    if removed:
+        logger.warning("Retention: removed the %d oldest file(s) of %s, over %d bytes", removed, directory, max_bytes)
+    return removed
+
+
 def prune_captures(capture_dir: str, upload_dir: str, capture_days: int, upload_days: int, now: float | None = None) -> dict[str, int]:
     """One retention pass; a zero or negative day count disables that part."""
     result = {"sessions": 0, "uploads": 0}

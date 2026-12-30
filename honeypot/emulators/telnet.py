@@ -21,6 +21,7 @@ refused, and sub-negotiations are swallowed.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import logging
 import re
 import time
@@ -38,6 +39,7 @@ from honeypot.core.login_policy import login_policy
 from honeypot.core.modes import mode_handler
 from honeypot.core.session import session_manager
 from honeypot.core.shell_state import shell_states
+from honeypot.core.terminal import Hangup, Terminal
 from honeypot.emulators.base import BaseEmulator
 from honeypot.emulators.ssh import (
     FAKE_USERS,
@@ -66,6 +68,17 @@ OPT_TTYPE, OPT_NAWS, OPT_TSPEED, OPT_LFLOW, OPT_XDISPLOC, OPT_NEW_ENVIRON = 24, 
 #: nothing else, not even the banner, until every one has been answered: the
 #: reference's whole output to a client that says nothing is these four.
 OPENING_REQUESTS = (OPT_TTYPE, OPT_TSPEED, OPT_XDISPLOC, OPT_NEW_ENVIRON)
+#: What telnetd then asks of each one the client agreed to, in its source's
+#: order. The reference client refused all four, so this part is not from the
+#: recording.
+DETAILS_ASKED = (OPT_TSPEED, OPT_XDISPLOC, OPT_NEW_ENVIRON, OPT_TTYPE)
+#: How long to wait for those details. telnetd would wait for as long as it
+#: takes; a client that agrees and then says nothing is let in here, because
+#: what it types next is worth more than the likeness.
+DETAILS_TIMEOUT = 3.0
+#: Seconds the login is held back from a client that has typed a line and
+#: answered none of the options.
+TYPING_PATIENCE = 2.0
 #: What follows once they are answered, in the reference's order: WILL
 #: SUPPRESS-GO-AHEAD, DO ECHO, DO NAWS, WILL STATUS, DO REMOTE-FLOW-CONTROL.
 #: telnetd then waits for the answer about the window size.
@@ -107,6 +120,8 @@ class TelnetLineReader:
         #: Options the client WILLs that we agreed to (currently only SGA).
         self.client_will: set[int] = set()
         self.negotiations: list[tuple[str, int]] = []
+        #: The connection ended while its answers were waited for.
+        self.gone = False
         #: Options this side asked the client to turn on (DO) and offered to
         #: turn on itself (WILL). What the client says about one of those is
         #: an answer to us, not a request, and gets no reply.
@@ -115,6 +130,11 @@ class TelnetLineReader:
         #: The client's answer to each DO: True for WILL, False for WONT.
         self.answers: dict[int, bool] = {}
         self._sga_offered_again = False
+        #: What the client says its terminal is; telnetd's own word until then.
+        self.terminal = "network"
+        #: Options the client has sent details of.
+        self.told: set[int] = set()
+        self.size = (80, 24)
 
     def request(self, verb: int, option: int) -> bytes:
         """The bytes of a DO or WILL this side sends, noted so that the
@@ -172,11 +192,22 @@ class TelnetLineReader:
                 if byte == SE:
                     self._state = "data"
                     self.negotiations.append(("SB", self._sb[0] if self._sb else -1))
+                    self._told(bytes(self._sb))
                 else:
                     if len(self._sb) < 256:
                         self._sb.append(byte)
                     self._state = "sb"
         return bytes(out)
+
+    def _told(self, said: bytes) -> None:
+        """A subnegotiation: the terminal's type or its size."""
+        self.told.update(said[:1])
+        if said[:2] == bytes([OPT_TTYPE, 0]):
+            name = re.sub(r"[^\w.+-]", "", said[2:66].decode("ascii", "ignore")).lower()
+            self.terminal = name or self.terminal
+        elif said[:1] == bytes([OPT_NAWS]) and len(said) >= 5:
+            width, height = int.from_bytes(said[1:3], "big"), int.from_bytes(said[3:5], "big")
+            self.size = (min(width, 1000) or 80, min(height, 1000) or 24)
 
     def _negotiate(self, verb: int, option: int) -> None:
         name = {WILL: "WILL", WONT: "WONT", DO: "DO", DONT: "DONT"}[verb]
@@ -203,6 +234,12 @@ class TelnetLineReader:
             self.answers[option] = True
         elif verb == WONT and option in self.asked:
             self.answers[option] = False
+        elif verb == WILL and option == OPT_NAWS:
+            # Offered before it was asked for, as PuTTY does: taken up, and
+            # not asked for again.
+            if option not in self.answers:
+                self.replies += self.request(DO, option)
+            self.answers[option] = True
         elif verb == WILL:
             if option in CLIENT_OPTIONS:
                 if option not in self.client_will:
@@ -223,6 +260,7 @@ class _TelnetState:
         self.is_root = False
         self.cwd = "/home/user"
         self.auth_attempts = 0
+        self.exit_status = 0
 
 
 class TelnetHoneypot(BaseEmulator):
@@ -292,9 +330,10 @@ class TelnetHoneypot(BaseEmulator):
                 return None
             text = _ESCAPE_SEQUENCE.sub(b"", parser.feed(data))
             await self._flush_replies(writer, parser)
+            # A read that finds data waiting does not let anybody else run.
+            await asyncio.sleep(0)
             if state.session_id:
-                for ch in text.decode("utf-8", "replace"):
-                    await session_manager.record_keystroke(state.session_id, ch)
+                await session_manager.record_keystrokes(state.session_id, text.decode("utf-8", "replace"))
             if echo:
                 # The terminal behind telnetd echoes what is typed whatever
                 # the client negotiated: the reference sent "root\r\n" back
@@ -323,14 +362,16 @@ class TelnetHoneypot(BaseEmulator):
         buffer: bytearray,
         options: tuple[int, ...],
         deadline: float,
+        details: bool = False,
     ) -> bool:
         """Read until the client has said WILL or WONT to every option in
-        ``options``. False when it closed or the deadline passed first.
+        ``options``, or with ``details`` until it has described each one.
+        False when it closed (``parser.gone``) or the deadline passed first.
 
         telnetd waits here for as long as it takes, sending nothing. Text
         that arrives meanwhile is recorded and kept for the login prompt.
         """
-        while not all(option in parser.answers for option in options):
+        while not all(option in (parser.told if details else parser.answers) for option in options):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return False
@@ -339,27 +380,46 @@ class TelnetHoneypot(BaseEmulator):
             except asyncio.TimeoutError:
                 return False
             if not data:
+                parser.gone = True
                 return False
             text = _ESCAPE_SEQUENCE.sub(b"", parser.feed(data))
             await self._flush_replies(writer, parser)
+            # A read that finds data waiting does not let anybody else run.
+            await asyncio.sleep(0)
             for ch in text.decode("utf-8", "replace"):
                 await session_manager.record_keystroke(state.session_id, ch)
             buffer += text
             if len(buffer) > MAX_COMMAND_LENGTH:
                 del buffer[: len(buffer) - MAX_COMMAND_LENGTH]
+            if config.telnet_patience and not parser.answers and (b"\n" in buffer or b"\r" in buffer):
+                # It types a line and has answered nothing: it never will.
+                deadline = min(deadline, time.monotonic() + TYPING_PATIENCE)
         return True
 
     async def _negotiate(self, reader, writer, parser, state, buffer) -> bool:
-        """The opening exchange, in telnetd's order. False when the client
-        never answered, in which case nothing more is sent, as with the
-        reference's silent client."""
-        deadline = time.monotonic() + LOGIN_TIMEOUT
+        """The opening exchange, in telnetd's order. False when the client is
+        gone.
+
+        telnetd sends a client that answers nothing the four requests and no
+        more, however long it waits. Bots that open a plain socket and look
+        for ``login:`` are such clients, and one that is sent nothing tries
+        no password: after ``HONEYPOT_TELNET_PATIENCE`` seconds it gets the
+        banner all the same."""
+        deadline = time.monotonic() + (config.telnet_patience or LOGIN_TIMEOUT)
         opening = b"".join(parser.request(DO, option) for option in OPENING_REQUESTS)
         await self._write(writer, opening)
         if not await self._await_answers(reader, writer, parser, state, buffer, OPENING_REQUESTS, deadline):
-            return False
+            return bool(config.telnet_patience) and not parser.gone
+        deadline = time.monotonic() + LOGIN_TIMEOUT
 
-        second = b"".join(parser.request(verb, option) for verb, option in SECOND_REQUESTS)
+        agreed = tuple(option for option in DETAILS_ASKED if parser.answers.get(option))
+        if agreed:
+            await self._write(writer, b"".join(bytes([IAC, SB, option, 1, IAC, SE]) for option in agreed))
+            await self._await_answers(reader, writer, parser, state, buffer, agreed,
+                                      min(deadline, time.monotonic() + DETAILS_TIMEOUT), details=True)
+
+        second = b"".join(parser.request(verb, option) for verb, option in SECOND_REQUESTS
+                          if not (verb == DO and parser.answers.get(option)))
         await self._write(writer, second)
         if not await self._await_answers(reader, writer, parser, state, buffer, (OPT_NAWS,), deadline):
             return False
@@ -417,11 +477,10 @@ class TelnetHoneypot(BaseEmulator):
             if accepted:
                 state.username = username
                 state.authenticated = True
-                state.is_root = username == "root"
                 # Each account starts in its own home directory.
-                state.cwd = shell_dispatch.start_shell(
-                    state.session_id, username, state.is_root, source_ip, 0
-                )
+                state.cwd, state.is_root = shell_dispatch.start_shell(state.session_id, username, source_ip, 0)
+                shell_states.get(state.session_id).hang_up = writer.transport.abort
+                await shell_dispatch.note_return(state.session_id, source_ip, username)
                 await adaptive_engine.profile_actor(
                     state.session_id, source_ip,
                     {"auth_success": True, "username": username, "protocol": "telnet"},
@@ -443,67 +502,36 @@ class TelnetHoneypot(BaseEmulator):
     # ------------------------------------------------------------------
     # Shell
 
-    async def _prompt(self, state) -> str:
-        return await mode_handler.handle_interaction(
-            state.session_id, "ssh", "prompt",
-            {"username": state.username, "cwd": state.cwd, "is_root": state.is_root},
-        )
-
-    async def _dispatch(self, source_ip: str, state: _TelnetState, command: str) -> str:
-        """One command through the same path as the SSH shell."""
-        response, _status = await shell_dispatch.run_command(
-            state.session_id, source_ip, state, command, pty=True
-        )
-        return response
-
     async def _shell(self, reader, writer, parser, state, buffer, source_ip) -> None:
-        welcome = await mode_handler.handle_interaction(
-            state.session_id, "ssh", "auth_success",
-            {"source_ip": source_ip, "username": state.username},
-        )
-        if welcome:
-            await self._write(writer, welcome.replace("\n", "\r\n"))
-        await self._write(writer, await self._prompt(state))
         idle_timeout = config.connection_timeout or DEFAULT_IDLE_TIMEOUT
-        pending: Optional[HeredocBuffer] = None
-        while True:
-            try:
-                line = await self._read_line(
-                    reader, writer, parser, state, buffer, echo=True, timeout=idle_timeout
-                )
-            except asyncio.TimeoutError:
+        decode = codecs.getincrementaldecoder("utf-8")("replace").decode
+
+        async def receive() -> str:
+            while True:
+                if buffer:
+                    # Typed before the login was answered, and recorded then.
+                    text = bytes(buffer)
+                    buffer.clear()
+                    return text.decode("utf-8", "replace")
+                data = await asyncio.wait_for(reader.read(1024), timeout=idle_timeout)
+                if not data:
+                    return ""
+                text = decode(parser.feed(data))
+                await self._flush_replies(writer, parser)
+                await session_manager.record_keystrokes(state.session_id, text)
+                if text:
+                    return text
+
+        async def send(data: bytes) -> None:
+            await self._write(writer, data)
+
+        shell_states.attach(state.session_id, parser.terminal)
+        terminal = Terminal(receive, send, lambda: parser.size)
+        try:
+            await shell_dispatch.interactive(state.session_id, source_ip, state, terminal, MAX_COMMAND_LENGTH)
+        except Hangup as gone:
+            if gone.idle:
                 await self._write(writer, "\r\nConnection timed out.\r\n")
-                return
-            if line is None:
-                return
-            if pending is not None:
-                pending.feed(line)
-                if pending.open:
-                    await self._write(writer, "> ")
-                    continue
-                command, pending = pending.text(), None
-            else:
-                command = line.strip()
-                if command and needs_continuation(command):
-                    pending = HeredocBuffer(command, MAX_COMMAND_LENGTH)
-                    await self._write(writer, "> ")
-                    continue
-            if not command:
-                await self._write(writer, await self._prompt(state))
-                continue
-            if shell_dispatch.parse_exit(command, 0) is not None:
-                shell = shell_states.get(state.session_id)
-                if shell.subshells > 0:
-                    # Leaves the nested shell, not the session.
-                    shell.subshells -= 1
-                    await self._write(writer, "exit\r\n" + await self._prompt(state))
-                    continue
-                await self._write(writer, "logout\r\n")
-                return
-            response = await self._dispatch(source_ip, state, command)
-            if response:
-                await self._write(writer, response.replace("\r\n", "\n").replace("\n", "\r\n"))
-            await self._write(writer, await self._prompt(state))
 
     # ------------------------------------------------------------------
 
@@ -581,7 +609,9 @@ class TelnetHoneypot(BaseEmulator):
                 # Taken out of the store, not just read: the state holds every
                 # file the session wrote, and leaving it there kept all of it
                 # in memory after the connection had gone.
-                await flush_session_files(session_id, shell_states.pop(session_id))
+                shell = shell_states.pop(session_id)
+                shell_dispatch.end_shell(session_id, shell)
+                await flush_session_files(session_id, shell)
             except Exception as exc:
                 logger.warning("Telnet file flush failed for %s: %s", session_id, exc)
             finally:

@@ -68,6 +68,13 @@ HEADER_ATTACK_INDICATORS = (
     ("${sys:", "log4shell_attempt"),
     # Shellshock: a bash function definition in an environment variable.
     ("() {", "shellshock_attempt"),
+    # Expression languages and Node, which run what a header says.
+    ("java.lang.runtime.", "code_injection"),
+    ("(java.lang.runtime)", "code_injection"),
+    ("java.lang.processbuilder", "code_injection"),
+    ("%{(#", "code_injection"),
+    ("${(#", "code_injection"),
+    ("child_process", "code_injection"),
     # Code and markup meant for a log viewer or an include of the log file.
     ("<?php", "php_injection"),
     ("<?=", "php_injection"),

@@ -29,9 +29,17 @@ import posixpath
 import random
 import re
 import urllib.parse
-from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Optional
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Optional
+
+from honeypot.core import hostfacts, known_sites, unfetched
+from honeypot.core.identity import get_identity
+from honeypot.core.program_texts import recorded
+from honeypot.core.shell_syntax import strip_markers
+from honeypot.core.streams import err
+
+if TYPE_CHECKING:
+    from honeypot.core.shell_parser import Stage
 
 #: Bounded so a pathological command line cannot be used to build a huge reply.
 MAX_URL_LENGTH = 2048
@@ -83,6 +91,49 @@ class Download:
     saves: bool
     #: Run as a busybox applet, whose output differs from the full tool's.
     busybox: bool = False
+    #: ``-q`` or ``-s``: nothing is said about the transfer.
+    quiet: bool = False
+    #: ``wget -nv``: one line about it.
+    terse: bool = False
+    #: The names of all the options given, and each with its value in order.
+    options: frozenset[str] = frozenset()
+    given: tuple[tuple[str, Optional[str]], ...] = ()
+
+    @property
+    def whole_url(self) -> str:
+        """The address as the tools show it, with the slash they add."""
+        rest = self.url.partition("://")[2]
+        return self.url if "/" in rest or "?" in rest else self.url + "/"
+
+
+def _remote_name(tool: str, url: str, parsed: urllib.parse.ParseResult, busybox: bool) -> str:
+    """What a file is called when the command line does not say.
+
+    Each tool goes about it in its own way: only the full wget undoes the
+    ``%20`` in a name, and curl will not make one up.
+    """
+    if tool != "wget" or busybox:
+        last = url.partition("://")[2].partition("#")[0].partition("/")[2].rpartition("/")[2]
+        return last or ("" if tool == "curl" else "index.html")
+    name = posixpath.basename(parsed.path)
+    name = "".join(c if c.isprintable() and c != "/" else urllib.parse.quote(c, safe="", errors="surrogateescape")
+                   for c in urllib.parse.unquote(name, errors="surrogateescape"))
+    # Nothing may climb out of the directory.
+    name = {"": "index.html", ".": "%2E", "..": "%2E%2E"}.get(name, name)
+    return (f"{name}?{parsed.query}" if parsed.query else name).replace("/", "%2F")[:255]
+
+
+def sent_on(download: Download, location: str) -> Optional[Download]:
+    """The request that follows a redirect: the file keeps its first name."""
+    url = urllib.parse.urljoin(download.whole_url, location)[:MAX_URL_LENGTH]
+    try:
+        parsed = urllib.parse.urlparse(url)
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    return replace(download, url=url, host=parsed.hostname, port=port or (443 if parsed.scheme == "https" else 80))
 
 
 def _build(tool: str, url: str, output: Optional[str], saves: bool, piped: bool,
@@ -103,7 +154,7 @@ def _build(tool: str, url: str, output: Optional[str], saves: bool, piped: bool,
     if port is None:
         port = {"https": 443, "ftp": 21, "tftp": 69}.get(parsed.scheme, 80)
     if output is None:
-        output = posixpath.basename(parsed.path) or "index.html"
+        output = _remote_name(tool, url, parsed, busybox)
         if directory:
             output = posixpath.join(directory, output)
     return Download(
@@ -112,7 +163,7 @@ def _build(tool: str, url: str, output: Optional[str], saves: bool, piped: bool,
         host=host,
         port=port,
         # Never let a crafted URL escape into a path the emulator prints back.
-        filename=posixpath.basename(output) or "index.html",
+        filename=posixpath.basename(output) or ("" if tool == "curl" else "index.html"),
         target=output,
         piped=piped,
         saves=saves and not piped,
@@ -175,30 +226,56 @@ def _parse_wget(args: list[str], piped: bool, busybox: bool) -> list[Download]:
                 output = value
         elif name in ("P", "directory-prefix") and value:
             directory = value
+    names = {name for name, _value in options}
+    # A copy of a site keeps the site's directories, under its name.
+    mirrors = not busybox and names & {
+        "x", "force-directories", "r", "recursive", "m", "mirror", "p", "page-requisites"} and not names & {"nd", "no-directories"}
     downloads = []
     for url in operands[:MAX_URLS]:
-        built = _build("wget", url, output, saves, piped, busybox, directory=directory)
+        under = directory
+        if mirrors:
+            parsed = _parsed(url if "://" in url else f"http://{url}")
+            if parsed is not None:
+                parts = [part for part in parsed.path.split("/")[:-1] if part not in ("", ".", "..")]
+                under = posixpath.join(directory, *([] if names & {"nH", "no-host-directories"} else [parsed.netloc.rpartition("@")[2]]), *parts)
+        built = _build("wget", url, output, saves, piped, busybox, directory=under)
         if built:
+            built.quiet = bool(names & {"q", "quiet"})
+            built.terse = bool(names & {"nv", "no-verbose"})
+            built.options, built.given = frozenset(names), tuple(options)
             downloads.append(built)
     return downloads
 
 
+def list_of_urls(argv: list[str]) -> Optional[str]:
+    """The file ``wget -i FILE`` is to take its addresses from."""
+    options, _operands = _options(argv[1:256], _WGET_SHORT_VALUES, _WGET_LONG_VALUES, frozenset(_WGET_PAIRS))
+    return next((value for name, value in options if name in ("i", "input-file") and value and value != "-"), None)
+
+
+def _parsed(url: str) -> Optional[urllib.parse.ParseResult]:
+    try:
+        return urllib.parse.urlparse(url)
+    except ValueError:
+        return None
+
+
 def _parse_curl(args: list[str], piped: bool) -> list[Download]:
     options, operands = _options(args, _CURL_SHORT_VALUES, _CURL_LONG_VALUES)
-    urls = list(operands)
-    output = None
-    remote_name = False
-    for name, value in options:
-        if name in ("o", "output"):
-            output = value if value and value != "-" else None
-        elif name in ("O", "remote-name", "J", "remote-header-name"):
-            remote_name = True
-        elif name == "url" and value:
-            urls.append(value)
+    names = {name for name, _value in options}
+    urls = [value for name, value in options if name == "url" and value] + list(operands)
+    # The first `-o` or `-O` is for the first address, the second for the
+    # second; an address left over is printed.
+    places = [value if name in ("o", "output") else None for name, value in options
+              if name in ("o", "output", "O", "remote-name")]
     downloads = []
-    for url in urls[:MAX_URLS]:
-        built = _build("curl", url, output, output is not None or remote_name, piped, False)
+    for at, url in enumerate(urls[:MAX_URLS]):
+        remote_name = at < len(places) and places[at] is None or at >= len(places) and "remote-name-all" in names
+        output = places[at] if at < len(places) else None
+        built = _build("curl", url, output if output != "-" else None, bool(remote_name or output and output != "-"), piped, False)
         if built:
+            built.options, built.given = frozenset(names), tuple(options)
+            built.quiet = bool(names & {"s", "silent"})
             downloads.append(built)
     return downloads
 
@@ -222,7 +299,7 @@ def _parse_tftp(args: list[str], piped: bool, busybox: bool) -> list[Download]:
     if not operands or not remote or not getting:
         return []
     host = operands[0]
-    port = operands[1] if len(operands) > 1 and operands[1].isdigit() else "69"
+    port = operands[1] if len(operands) > 1 and operands[1].isdecimal() else "69"
     built = _build("tftp", f"tftp://{host}:{port}/{remote.lstrip('/')}", local or posixpath.basename(remote),
                    True, piped, busybox, default_scheme="tftp")
     return [built] if built else []
@@ -233,7 +310,7 @@ def _parse_ftpget(args: list[str], piped: bool, busybox: bool) -> list[Download]
     options, operands = _options(args, set("upP"), {"username", "password", "port"})
     port = "21"
     for name, value in options:
-        if name in ("P", "port") and value and value.isdigit():
+        if name in ("P", "port") and value and value.isdecimal():
             port = value
     if len(operands) < 2:
         return []
@@ -258,7 +335,7 @@ def parse_argv(argv: list[str], piped: bool = False, busybox: bool = False) -> l
     if tool == "wget":
         return _parse_wget(args, piped, busybox)
     if tool == "curl":
-        return _parse_curl(args, piped)
+        return [] if curl_refuses(argv) else _parse_curl(args, piped)
     if tool == "tftp":
         return _parse_tftp(args, piped, busybox)
     if tool == "ftpget":
@@ -273,12 +350,10 @@ def parse(command: str) -> Download | None:
     caller can fall through to its normal handling.
     """
     # Imported here: the capture package imports core modules at load time.
-    from honeypot.capture.shell_writes import INTERPRETERS, TRANSPARENT_PREFIXES, _Lexer
+    from honeypot.capture.shell_writes import TRANSPARENT_PREFIXES
+    from honeypot.core.shell_parser import split_loosely
 
-    try:
-        statements = _Lexer(command).run()
-    except Exception:
-        return None
+    statements = split_loosely(command)
     if not statements:
         return None
     pipeline = statements[0][1]
@@ -288,22 +363,59 @@ def parse(command: str) -> Download | None:
     busybox = bool(words) and posixpath.basename(words[0]) == "busybox"
     if busybox:
         words.pop(0)
-    piped = any(
-        stage.words and posixpath.basename(stage.words[0]) in INTERPRETERS
-        for stage in pipeline[1:]
-    )
-    downloads = parse_argv(words, piped=piped, busybox=busybox)
+    downloads = parse_argv(words, piped=any(runs_input(stage) for stage in pipeline[1:]), busybox=busybox)
     return downloads[0] if downloads else None
+
+
+def curl_refuses(argv: list[str]) -> bool:
+    """A dash alone where an address belongs, which curl takes for an option."""
+    return bool(argv) and posixpath.basename(argv[0]) == "curl" and any(
+        arg == "-" and (at == 0 or not argv[at].startswith("-")) for at, arg in enumerate(argv[1:]))
+
+
+def without_url(argv: list[str], busybox: bool = False) -> tuple[str, int]:
+    """The answer to a fetch that names nothing to fetch.
+
+    ``wget --version`` is asked for as often as anything, to see whether the
+    tool is there.
+    """
+    tool = argv[0]
+    if not busybox:
+        for asked in ("--version", "--help", "-V", "-h"):
+            if asked in argv[1:4]:
+                known = recorded(tool, asked)
+                if known is not None:
+                    return known
+        if tool == "curl" and curl_refuses(argv):
+            return err("curl: option -: is unknown\n" + usage_error(tool)), 2
+        if tool == "curl" and len(argv) > 1 and re.match(r"-($|[579]|-)", argv[1]):
+            about = (recorded("curl", "--help") or ("", 0))[0]
+            if len(argv[1]) < 3 or f"{argv[1]} " not in about.replace("\n", " "):
+                return err(f"curl: option {argv[1]}: is unknown\n" + usage_error(tool)), 2
+        if len(argv) == 1:
+            return recorded(tool) or (err(usage_error(tool, busybox)), 2 if tool == "curl" else 1)
+    return err(usage_error(tool, busybox)), 2 if tool == "curl" else 1
 
 
 def usage_error(tool: str, busybox: bool = False) -> str:
     """What the tool prints when it is given nothing it can fetch."""
     if tool == "wget":
         if busybox:
-            return ("BusyBox v1.30.1 (Ubuntu 1:1.30.1-4ubuntu6.4) multi-call binary.\n\n"
+            return ("BusyBox v1.30.1 (Ubuntu 1:1.30.1-4ubuntu6.5) multi-call binary.\n\n"
                     "Usage: wget [-c|--continue] [--spider] [-q|--quiet] [-O|--output-document FILE]\n"
                     "\t[--header 'header: value'] [-Y|--proxy on/off] [-P DIR]\n"
-                    "\t[-S|--server-response] [-U|--user-agent AGENT] [-T SEC] URL...\n")
+                    "\t[--no-check-certificate]\n"
+                    "\t[-S|--server-response] [-U|--user-agent AGENT] URL...\n\n"
+                    "Retrieve files via HTTP or FTP\n\n"
+                    "\t--spider\tOnly check URL existence: $? is 0 if exists\n"
+                    "\t--no-check-certificate\tDon't validate the server's certificate\n"
+                    "\t-c\t\tContinue retrieval of aborted transfer\n"
+                    "\t-q\t\tQuiet\n"
+                    "\t-P DIR\t\tSave to DIR (default .)\n"
+                    "\t-S    \t\tShow server response\n"
+                    "\t-O FILE\t\tSave to FILE ('-' for stdout)\n"
+                    "\t-U STR\t\tUse STR for User-Agent header\n"
+                    "\t-Y on/off\tUse proxy\n")
         return (
             "wget: missing URL\n"
             "Usage: wget [OPTION]... [URL]...\n\n"
@@ -312,26 +424,39 @@ def usage_error(tool: str, busybox: bool = False) -> str:
     if tool == "curl":
         return "curl: try 'curl --help' or 'curl --manual' for more information\n"
     if tool == "tftp":
-        return ("BusyBox v1.30.1 (Ubuntu 1:1.30.1-4ubuntu6.4) multi-call binary.\n\n"
-                "Usage: tftp [OPTIONS] HOST [PORT]\n")
-    return ("BusyBox v1.30.1 (Ubuntu 1:1.30.1-4ubuntu6.4) multi-call binary.\n\n"
-            "Usage: ftpget [OPTIONS] HOST [LOCAL_FILE] REMOTE_FILE\n")
+        return ("BusyBox v1.30.1 (Ubuntu 1:1.30.1-4ubuntu6.5) multi-call binary.\n\n"
+                "Usage: tftp [OPTIONS] HOST [PORT]\n\n"
+                "Transfer a file from/to tftp server\n\n"
+                "\t-l FILE\tLocal FILE\n\t-r FILE\tRemote FILE\n\t-g\tGet file\n\t-p\tPut file\n"
+                "\t-b SIZE\tTransfer blocks of SIZE octets\n")
+    return ("BusyBox v1.30.1 (Ubuntu 1:1.30.1-4ubuntu6.5) multi-call binary.\n\n"
+            "Usage: ftpget [OPTIONS] HOST [LOCAL_FILE] REMOTE_FILE\n\n"
+            "Download a file via FTP\n\n"
+            "\t-c\tContinue previous transfer\n\t-v\tVerbose\n\t-u USER\tUsername\n\t-p PASS\tPassword\n\t-P NUM\tPort\n")
 
 
 def size_for(download: Download, seed: int = 0) -> int:
-    """A plausible size for the file, the same every time it is asked for.
+    """How long the file is: as long as what stands in for it."""
+    return unfetched.size(seed, download.url, saved_as(download))
 
-    It used to be drawn afresh on each call, so the size wget reported and
-    the size a second fetch of the same URL reported differed.
-    """
-    rng = random.Random(f"{seed}:size:{download.url}")
-    if re.search(r"\.(sh|py|pl|txt)$", download.filename):
-        return rng.randint(400, 6_000)
-    return rng.randint(20_000, 180_000)
+
+def saved_as(download: Download) -> str:
+    """The name it is saved under, where that says what the address does not."""
+    return posixpath.basename(download.target) if download.saves and download.target else ""
 
 
 def is_ip_literal(host: str) -> bool:
     return bool(re.fullmatch(r"[0-9.]+", host)) or ":" in host
+
+
+def may_resolve(host: str) -> bool:
+    """Whether a name could be in the DNS at all.
+
+    Nothing is looked up, so any plausible name gets an address; one with no
+    dot, or under a domain reserved for not existing, does not.
+    """
+    name = host.rstrip(".").lower()
+    return "." in name and not name.endswith((".invalid", ".local", ".localdomain", ".internal", ".lan"))
 
 
 def resolved_address(host: str, seed: int) -> str:
@@ -344,87 +469,66 @@ def resolved_address(host: str, seed: int) -> str:
     deployment's seed and the name, so one name always gives one address
     here, in wget, ping and nslookup alike, and a different one elsewhere.
     """
-    digest = hashlib.sha256(f"{seed}:resolve:{host.lower()}".encode()).digest()
+    known = known_sites.address(host)
+    if known is not None:
+        return known
+    digest = hashlib.sha256(f"{seed}:resolve:{host.lower()}".encode("utf-8", "surrogateescape")).digest()
     # Keep clear of private, loopback, link-local, multicast and reserved
     # ranges: a public name would not resolve into any of them.
     first = [n for n in range(23, 223) if n not in (100, 127, 169, 172, 192, 198, 203)]
     return f"{first[digest[0] % len(first)]}.{digest[1]}.{digest[2]}.{1 + digest[3] % 254}"
 
 
-def _connect_lines(download: Download, seed: int) -> str:
-    """wget's resolve/connect preamble.
+def transcript(download: Download, size: int, seed: int = 0, to_terminal: bool = True) -> str:
+    """What the tool would have printed on a successful fetch.
 
-    An IP literal is not resolved, and wget does not print a Resolving line
-    for one. Getting this wrong is a cheap tell for anyone who has read real
-    wget output, which is most people writing droppers.
+    All of it is about the transfer and goes to standard error; the content
+    is what would have gone to standard output, and there is none to give.
     """
-    if is_ip_literal(download.host):
-        return f"Connecting to {download.host}:{download.port}... connected.\n"
-    resolved = resolved_address(download.host, seed)
-    return (
-        f"Resolving {download.host} ({download.host})... {resolved}\n"
-        f"Connecting to {download.host} ({download.host})|{resolved}|"
-        f":{download.port}... connected.\n"
-    )
+    from honeypot.core.fetching import Fetching
+
+    run = Fetching(seed, to_terminal, 80 if to_terminal else 0)
+    before, after, _status = run.tell(download, run.answer(download, size))
+    return before + after
 
 
-def transcript(download: Download, size: int, seed: int = 0) -> str:
-    """What the tool would have printed on a successful fetch."""
-    now = datetime.now(timezone.utc)
-    stamp = now.strftime("%Y-%m-%d %H:%M:%S")
-    # How long the "transfer" took: the same for the same URL here, and not
-    # the same constant in every transcript from every deployment.
-    elapsed = random.Random(f"{seed}:elapsed:{download.url}").uniform(0.02, 0.4)
-    rate = size / elapsed / (1024 * 1024)
+#: Programs that run another one, with their options that take a value.
+_RUNNERS = {
+    "sudo": "ugphCrtTUR", "doas": "uC", "env": "uCS", "nice": "n", "ionice": "cnpPu", "timeout": "ks", "stdbuf": "ioe", "busybox": "",
+    "nohup": "", "exec": "a", "command": "", "time": "fo", "setsid": "", "chroot": "", "unbuffer": "", "su": "scgG",
+}
+#: Options of a shell that take a value, among the ones given before a script.
+_SHELL_VALUES = ("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
 
-    if download.tool in ("tftp", "ftpget"):
-        # Both busybox applets are silent on success.
-        return ""
 
-    if download.tool == "wget" and download.busybox:
-        address = download.host if is_ip_literal(download.host) else resolved_address(download.host, seed)
-        if not download.saves:
-            return f"Connecting to {download.host} ({address}:{download.port})\n"
-        return (
-            f"Connecting to {download.host} ({address}:{download.port})\n"
-            f"{download.filename[:20]:<20} 100% |********************************| {size:>5}  0:00:00 ETA\n"
-        )
+def runs_input(stage: "Stage") -> bool:
+    """Whether what this stage reads on its standard input is run as a program.
 
-    if download.tool == "wget":
-        if not download.saves:
-            # -O- streams to stdout; wget still logs progress to stderr.
-            return (
-                f"--{stamp}--  {download.url}\n"
-                + _connect_lines(download, seed)
-                + "HTTP request sent, awaiting response... 200 OK\n"
-                f"Length: {size} ({size // 1024}K) [application/octet-stream]\n"
-                "Saving to: 'STDOUT'\n\n"
-                f"-                   100%[===================>] "
-                f"{size / 1024:6.2f}K  --.-KB/s    in {elapsed:.2g}s\n\n"
-                f"{stamp} ({rate:.2f} MB/s) - written to stdout "
-                f"[{size}/{size}]\n"
-            )
-        return (
-            f"--{stamp}--  {download.url}\n"
-            + _connect_lines(download, seed)
-            + "HTTP request sent, awaiting response... 200 OK\n"
-            f"Length: {size} ({size // 1024}K) [application/octet-stream]\n"
-            f"Saving to: '{download.filename}'\n\n"
-            f"{download.filename[:19]:<19} 100%[===================>] "
-            f"{size / 1024:6.2f}K  --.-KB/s    in {elapsed:.2g}s\n\n"
-            f"{stamp} ({rate:.2f} MB/s) - '{download.filename}' saved "
-            f"[{size}/{size}]\n"
-        )
+    ``| sh``, ``| sudo -E bash -``, ``| (cat | sh)``, and not ``| sh setup.sh``.
+    """
+    from honeypot.capture.shell_writes import INTERPRETERS
 
-    # curl is silent unless it is showing its progress meter, which it does
-    # only when output is not a terminal-bound stdout.
-    if download.saves:
-        return (
-            "  % Total    % Received % Xferd  Average Speed   Time    Time"
-            "     Time  Current\n"
-            "                                 Dload  Upload   Total   Spent"
-            "    Left  Speed\n"
-            f"100 {size // 1024:5d}  100 {size // 1024:5d}    0     0  "
-            f"{size // 1024:5d}      0 --:--:-- --:--:-- --:--:-- {size // 512:5d}\n"
-        )
-    return ""
+    held = getattr(stage.body, "statements", None)
+    if held:
+        return any(runs_input(inner) for _joined, pipeline in held for inner in pipeline)
+    words = [strip_markers(word) for word in stage.words[:24]]
+    while words and posixpath.basename(words[0]) in _RUNNERS:
+        name = posixpath.basename(words.pop(0))
+        while words and (words[0].startswith("-") and words[0] != "-" or "=" in words[0]):
+            option = words.pop(0)
+            if len(option) == 2 and option[1] in _RUNNERS[name] and words:
+                words.pop(0)
+        if name in ("timeout", "chroot") and words:
+            words.pop(0)
+    if not words or posixpath.basename(words[0]) not in INTERPRETERS:
+        return False
+    arguments = words[1:]
+    while arguments:
+        argument = arguments.pop(0)
+        if argument in _SHELL_VALUES:
+            arguments = arguments[1:]
+        elif argument in ("-", "/dev/stdin", "/proc/self/fd/0", "/dev/fd/0") or re.fullmatch(r"-[a-z]*s[a-z]*", argument):
+            return True
+        elif re.fullmatch(r"-[a-zA-Z]*[cem]", argument) or not argument.startswith(("-", "+")):
+            return False
+    return True

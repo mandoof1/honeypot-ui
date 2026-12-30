@@ -8,6 +8,7 @@ the source comes back — and the failure paths that used to lose sessions.
 """
 
 import asyncio
+import os
 import re
 
 import asyncssh
@@ -26,7 +27,7 @@ from honeypot.emulators.telnet import IAC, DO, WILL, WONT, OPT_ECHO, OPT_SGA, Te
 from honeypot.security.rate_limiter import RateLimiter
 from honeypot.security.refusals import MAX_RECORDS_PER_FLUSH, MAX_TRACKED, refusal_log
 
-PORT = 24410
+PORT = int(os.environ.get("HONEYPOT_TEST_SSH_PORT", 24410))
 TELNET_PORT = 24423
 
 
@@ -287,7 +288,9 @@ async def test_sftp_and_the_shell_show_the_same_filesystem(ssh, ingested, tmp_pa
 
             # The same bytes cat prints, and the size ls lists.
             await sftp.get("/etc/passwd", str(tmp_path / "passwd"))
-            expected = hostfacts.passwd(get_identity()).encode()
+            # Whoever guessed "admin" has an account on the machine they see.
+            expected = hostfacts.passwd(get_identity().with_guests(("admin",))).encode()
+            assert b"\nadmin:x:" in expected
             assert (tmp_path / "passwd").read_bytes() == expected
             assert (await sftp.stat("/etc/passwd")).size == len(expected)
 
@@ -365,6 +368,8 @@ async def test_telnet_frees_its_shell_state_and_records_the_option_sequence(inge
         # refuse the speed, the X display and the environment, and then the
         # window size once it has been asked for.
         writer.write(bytes([IAC, WONT, 32, IAC, WONT, 35, IAC, WONT, 39]))
+        await _read_until_bytes(reader, bytes([IAC, 250, 24, 1, IAC, 240]))
+        writer.write(bytes([IAC, 250, 24, 0]) + b"VT100" + bytes([IAC, 240]))
         await _read_until_bytes(reader, bytes([IAC, DO, 31]))
         writer.write(bytes([IAC, WONT, 31]))
         await _read_until_bytes(reader, b"login: ")
@@ -381,7 +386,7 @@ async def test_telnet_frees_its_shell_state_and_records_the_option_sequence(inge
         await honeypot.stop()
     assert len(shell_states) == before
     assert payload["fingerprints"]["telnet_options"] == [
-        "DO 1", "DO 3", "WILL 3", "WILL 24", "WONT 32", "WONT 35", "WONT 39", "WONT 31",
+        "DO 1", "DO 3", "WILL 3", "WILL 24", "WONT 32", "WONT 35", "WONT 39", "SB 24", "WONT 31",
     ]
     assert payload["uploads"][0]["remote_path"] == "/tmp/x"
 

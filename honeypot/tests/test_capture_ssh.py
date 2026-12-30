@@ -179,21 +179,27 @@ async def test_sftp_never_reaches_the_real_filesystem(ssh_honeypot, tmp_path):
         async with conn.start_sftp_client() as sftp:
             listing = set(await sftp.listdir("/"))
             assert "tmp" in listing and "root" in listing
-            # Nothing on the host is readable, removable or linkable.
+            # Nothing on the host is readable, and what is removed, linked
+            # or renamed is the decoy's.
             with pytest.raises(asyncssh.SFTPNoSuchFile):
                 await sftp.get(str(real_file), str(tmp_path / "copy"))
-            with pytest.raises(asyncssh.SFTPError):
-                await sftp.remove("/etc/passwd")
-            with pytest.raises(asyncssh.SFTPError):
-                await sftp.symlink("/etc/shadow", "/tmp/s")
-            with pytest.raises(asyncssh.SFTPError):
-                await sftp.readlink("/proc/self/exe")
+            with pytest.raises(asyncssh.SFTPNoSuchFile):
+                await sftp.remove(str(real_file))
+            with pytest.raises(asyncssh.SFTPNoSuchFile):
+                await sftp.rename(str(real_file), "/tmp/taken")
+            await sftp.remove("/etc/passwd")
+            with pytest.raises(asyncssh.SFTPNoSuchFile):
+                await sftp.stat("/etc/passwd")
+            await sftp.symlink(str(real_file), "/tmp/s")
+            assert await sftp.readlink("/tmp/s") == str(real_file)
+            with pytest.raises(asyncssh.SFTPNoSuchFile):
+                await sftp.open("/tmp/s", "rb")
             with pytest.raises(asyncssh.SFTPNoSuchFile):
                 await sftp.mkdir(str(marker))  # its parent is not in the decoy tree
             decoy_dir = f"/tmp/honeypot-sftp-{uuid.uuid4().hex}"
             await sftp.mkdir(decoy_dir)  # succeeds inside the decoy...
             assert await sftp.isdir(decoy_dir)
-    assert not marker.exists()
+    assert not marker.exists() and os.path.exists("/etc/passwd") and not os.path.lexists("/tmp/taken")
     assert not os.path.exists(decoy_dir)  # ...and exists nowhere on the host
     assert real_file.read_text() == "host secret"
     await _next_payload(ingested)

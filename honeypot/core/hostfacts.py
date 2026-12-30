@@ -19,9 +19,11 @@ from __future__ import annotations
 import random
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Optional
+from zoneinfo import ZoneInfo
 
-from honeypot.core.identity import HostIdentity
+from honeypot.core.identity import PLANTED_UID, HostIdentity
 
 
 def seeded(identity: HostIdentity, label: str) -> random.Random:
@@ -197,18 +199,38 @@ def memory(identity: HostIdentity, now: Optional[float] = None) -> Memory:
     )
 
 
-def meminfo(identity: HostIdentity) -> str:
+def held_by_huge_pages(m: Memory, pages: int) -> int:
+    """What so many huge pages take, in kB: no more than there is room for."""
+    return min(pages * 2048, m.free * 9 // 10) // 2048 * 2048
+
+
+def meminfo(identity: HostIdentity, pages: int = 0) -> str:
+    """``/proc/meminfo`` as a 5.4 kernel lays it out, with ``pages`` huge pages."""
     m = memory(identity)
+    held = held_by_huge_pages(m, pages)
+    free, available = m.free - held, max(0, m.available - held)
+    anonymous, slab = int(m.used * 0.82), int(m.total * 0.03)
+    active_file, inactive_file = int(m.cached * 0.42), int(m.cached * 0.52)
+    huge = anonymous // 8 // 2048 * 2048
+    direct = m.total // 1048576
     rows = [
-        ("MemTotal", m.total), ("MemFree", m.free), ("MemAvailable", m.available),
-        ("Buffers", m.buffers), ("Cached", m.cached), ("SwapCached", 0),
-        ("Active", int(m.used * 0.7 + m.cached * 0.4)),
-        ("Inactive", int(m.used * 0.2 + m.cached * 0.55)),
-        ("SwapTotal", m.swap_total), ("SwapFree", m.swap_total - m.swap_used),
-        ("Dirty", 148), ("Writeback", 0),
-        ("Shmem", m.shared), ("Slab", int(m.total * 0.03)),
+        ("MemTotal", m.total), ("MemFree", free), ("MemAvailable", available), ("Buffers", m.buffers), ("Cached", m.cached),
+        ("SwapCached", m.swap_used // 5), ("Active", int(anonymous * 0.7) + active_file),
+        ("Inactive", anonymous - int(anonymous * 0.7) + inactive_file), ("Active(anon)", int(anonymous * 0.7)),
+        ("Inactive(anon)", anonymous - int(anonymous * 0.7)), ("Active(file)", active_file), ("Inactive(file)", inactive_file),
+        ("Unevictable", 18516), ("Mlocked", 18516), ("SwapTotal", m.swap_total), ("SwapFree", m.swap_total - m.swap_used),
+        ("Dirty", 148), ("Writeback", 0), ("AnonPages", anonymous), ("Mapped", int(m.cached * 0.09)), ("Shmem", m.shared),
+        ("KReclaimable", int(slab * 0.66)), ("Slab", slab), ("SReclaimable", int(slab * 0.66)), ("SUnreclaim", slab - int(slab * 0.66)),
+        ("KernelStack", 9328), ("PageTables", int(anonymous * 0.006)), ("NFS_Unstable", 0), ("Bounce", 0), ("WritebackTmp", 0),
+        ("CommitLimit", m.swap_total + (m.total - held) // 2), ("Committed_AS", int(m.used * 1.9)), ("VmallocTotal", 34359738367),
+        ("VmallocUsed", 32144), ("VmallocChunk", 0), ("Percpu", 1168 * identity.cpu_cores), ("HardwareCorrupted", 0),
+        ("AnonHugePages", huge), ("ShmemHugePages", 0), ("ShmemPmdMapped", 0), ("FileHugePages", 0), ("FilePmdMapped", 0),
+        ("CmaTotal", 0), ("CmaFree", 0), ("HugePages_Total", held // 2048), ("HugePages_Free", held // 2048), ("HugePages_Rsvd", 0),
+        ("HugePages_Surp", 0), ("Hugepagesize", 2048), ("Hugetlb", held), ("DirectMap4k", 280432),
+        ("DirectMap2M", (m.total - direct * 1048576) // 2048 * 2048 + 3 * 1048576), ("DirectMap1G", max(0, direct - 2) * 1048576),
     ]
-    return "".join(f"{name + ':':<16}{value:>8} kB\n" for name, value in rows)
+    return "".join(f"{name + ':':<16}{value:>{max(0, 24 - max(16, len(name) + 1))}}{'' if name.startswith('HugePages_') else ' kB'}\n"
+                   for name, value in rows)
 
 
 def load_average(identity: HostIdentity, now: Optional[float] = None) -> tuple[float, float, float]:
@@ -220,21 +242,8 @@ def load_average(identity: HostIdentity, now: Optional[float] = None) -> tuple[f
     return round(one, 2), round(base + 0.02, 2), round(base, 2)
 
 
-def platform_facts(identity: HostIdentity) -> tuple[str, str, str]:
-    """(product name, system vendor, hypervisor) to go with the NIC's vendor.
-
-    The MAC prefix already says which hypervisor the machine claims to run
-    on; the DMI strings and ``lscpu`` must not say another.
-    """
-    oui = identity.mac[:8].lower()
-    if oui in ("00:50:56", "00:0c:29"):
-        return "VMware Virtual Platform", "VMware, Inc.", "VMware"
-    if oui == "00:16:3e":
-        return "HVM domU", "Xen", "Xen"
-    if oui == "06:7a:1c":
-        return "t3.medium", "Amazon EC2", "KVM"
-    if oui == "42:01:0a":
-        return "Google Compute Engine", "Google", "KVM"
+def platform_facts(_identity: HostIdentity) -> tuple[str, str, str]:
+    """(product name, system vendor, hypervisor) of the machine it is a guest of."""
     return "Standard PC (i440FX + PIIX, 1996)", "QEMU", "KVM"
 
 
@@ -286,12 +295,18 @@ _SYSTEM_ACCOUNTS = [
 ]
 
 
+_FULL_NAMES = {
+    "mkhan": "Mariam Khan", "rwilson": "Rob Wilson", "daniel": "Daniel Moore", "sarah": "Sarah Lind", "olivia": "Olivia Grant", "james": "James Okoro",
+    "tom": "Tom Becker", "nadia": "Nadia Haddad", "peter": "Peter Novak", "lena": "Lena Fischer", "sysadmin": "System Admin",
+}
+
+
 def extra_login_user() -> tuple[str, int, str, str]:
     """The planted account (see core/honeytokens.py), as a passwd row."""
     from honeypot.core.honeytokens import get_honeytokens
 
     name = get_honeytokens().username
-    return name, 1100, f"/home/{name}", "/bin/bash"
+    return name, PLANTED_UID, f"/home/{name}", "/bin/bash"
 
 
 def login_accounts(identity: HostIdentity) -> list[tuple[str, int, str, str]]:
@@ -309,12 +324,16 @@ def passwd(identity: HostIdentity) -> str:
     else:
         lines.append("ftp:x:113:118:ftp daemon,,,:/srv/ftp:/usr/sbin/nologin")
     for name, uid, home, shell in login_accounts(identity):
-        lines.append(f"{name}:x:{uid}:{uid}:{name.title()},,,:{home}:{shell}")
+        # A cloud image's own account has no commas, one from adduser has.
+        gecos = "Ubuntu" if name == "ubuntu" else f"{_FULL_NAMES.get(name, name.title())},,,"
+        lines.append(f"{name}:x:{uid}:{uid}:{gecos}:{home}:{shell}")
     return "\n".join(lines) + "\n"
 
 
 def group(identity: HostIdentity) -> str:
-    first_user = identity.users[0][0] if identity.users else "admin"
+    first_user = identity.users[0][0]
+    # Who set the machine up, and the accounts that images come with.
+    sudoers = [first_user] + [name for name, *_rest in identity.users[1:] if name in ("ubuntu", "user", "pi")]
     fixed = [
         ("root", 0, ""), ("daemon", 1, ""), ("bin", 2, ""), ("sys", 3, ""),
         ("adm", 4, f"syslog,{first_user}"), ("tty", 5, ""), ("disk", 6, ""),
@@ -322,7 +341,7 @@ def group(identity: HostIdentity) -> str:
         ("man", 12, ""), ("proxy", 13, ""), ("kmem", 15, ""),
         ("dialout", 20, ""), ("fax", 21, ""), ("voice", 22, ""),
         ("cdrom", 24, first_user), ("floppy", 25, ""), ("tape", 26, ""),
-        ("sudo", 27, first_user), ("audio", 29, ""), ("dip", 30, first_user),
+        ("sudo", 27, ",".join(sudoers)), ("audio", 29, ""), ("dip", 30, first_user),
         ("www-data", 33, ""), ("backup", 34, ""), ("operator", 37, ""),
         ("list", 38, ""), ("irc", 39, ""), ("src", 40, ""), ("gnats", 41, ""),
         ("shadow", 42, ""), ("utmp", 43, ""), ("video", 44, ""),
@@ -353,7 +372,7 @@ def shadow(identity: HostIdentity) -> str:
     rng = seeded(identity, "shadow")
     changed = 19000 + rng.randint(40, 500)
 
-    def entry() -> str:
+    def entry(rng: random.Random = rng) -> str:
         salt = "".join(rng.choice(_CRYPT_ALPHABET) for _ in range(16))
         digest = "".join(rng.choice(_CRYPT_ALPHABET) for _ in range(86))
         return f"$6${salt}${digest}"
@@ -363,7 +382,8 @@ def shadow(identity: HostIdentity) -> str:
         lines.append(f"{name}:*:{changed - rng.randint(0, 30)}:0:99999:7:::")
     lines.append("ftp:*:%d:0:99999:7:::" % changed)
     for name, _uid, _home, _shell in login_accounts(identity):
-        lines.append(f"{name}:{entry()}:{changed + rng.randint(0, 200)}:0:99999:7:::")
+        own = seeded(identity, f"shadow:{name}")
+        lines.append(f"{name}:{entry(own)}:{changed + own.randint(0, 200)}:0:99999:7:::")
     return "\n".join(lines) + "\n"
 
 
@@ -385,6 +405,9 @@ class Process:
     tty: str = "?"
     stat: str = "S"
     kernel: bool = False
+    #: The file it runs from and where it was started, when that is known.
+    exe: str = ""
+    cwd: str = "/"
 
 
 @dataclass(frozen=True)
@@ -398,9 +421,10 @@ class Listener:
 
 
 def _enabled_protocols() -> set[str]:
+    """What answers on this host's address, here or in an engine beside it."""
     from honeypot.core.config import config
 
-    return {getattr(p, "value", str(p)) for p in config.enabled_protocols}
+    return {getattr(p, "value", str(p)) for p in (*config.enabled_protocols, *config.host_protocols)}
 
 
 def processes(identity: HostIdentity) -> list[Process]:
@@ -413,7 +437,7 @@ def processes(identity: HostIdentity) -> list[Process]:
     rng = seeded(identity, "processes")
     enabled = _enabled_protocols()
     table: list[Process] = [
-        Process(1, 0, "root", "/sbin/init", "systemd", 169404 + rng.randint(-900, 900), 11192 + rng.randint(-400, 400), stat="Ss"),
+        Process(1, 0, "root", "/sbin/init", "systemd", (169404 + rng.randint(-900, 900)) // 4 * 4, (11192 + rng.randint(-400, 400)) // 4 * 4, stat="Ss"),
         Process(2, 0, "root", "[kthreadd]", "kthreadd", kernel=True),
         Process(3, 2, "root", "[rcu_gp]", "rcu_gp", stat="I<", kernel=True),
         Process(4, 2, "root", "[rcu_par_gp]", "rcu_par_gp", stat="I<", kernel=True),
@@ -435,7 +459,8 @@ def processes(identity: HostIdentity) -> list[Process]:
         pid += rng.randint(3, 46)
         table.append(Process(
             pid, ppid, user, command, name,
-            vsz + rng.randint(-vsz // 50, vsz // 50), rss + rng.randint(-rss // 20, rss // 20),
+            # Memory comes in pages of 4 kB.
+            (vsz + rng.randint(-vsz // 50, vsz // 50)) // 4 * 4, (rss + rng.randint(-rss // 20, rss // 20)) // 4 * 4,
             tty=tty, stat=stat,
         ))
         return pid
@@ -453,6 +478,8 @@ def processes(identity: HostIdentity) -> list[Process]:
     daemon("root", "/sbin/agetty -o -p -- \\u --keep-baud 115200,38400,9600 ttyS0 vt220", "agetty", 7352, 2244, "Ss+", tty="ttyS0")
     daemon("root", "/sbin/agetty -o -p -- \\u --noclear tty1 linux", "agetty", 5828, 1836, "Ss+", tty="tty1")
     daemon("root", "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups", "sshd", 12176, 7264)
+    daemon("root", "/usr/bin/python3 /usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal",
+           "unattended-upgr", 107912, 20772, "Ssl")
     daemon("mysql", "/usr/sbin/mysqld", "mysqld", 1790012, 388140, "Ssl")
     if "ftp" in enabled:
         if identity.ftp_family == "proftpd":
@@ -597,3 +624,21 @@ def cgroup() -> str:
         "3:rdma", "2:perf_event", "1:name=systemd", "0:",
     ]
     return "".join(f"{c}:/\n" for c in controllers)
+
+
+def local_time(identity: HostIdentity, moment: float) -> datetime:
+    """A moment as this host's own programs print it."""
+    try:
+        return datetime.fromtimestamp(moment, ZoneInfo(identity.timezone))
+    except Exception:
+        return datetime.fromtimestamp(moment, timezone.utc)
+
+
+def local_now(identity: HostIdentity) -> datetime:
+    return local_time(identity, time.time())
+
+
+def gateway_mac(identity: HostIdentity) -> str:
+    """The router's address on the wire, for ``arp``, ``ip neigh`` and ``/proc``."""
+    first = seeded(identity, "gateway-mac").randrange(256)
+    return "52:54:00:" + ":".join(f"{first ^ n:02x}" for n in (0, 17, 90))

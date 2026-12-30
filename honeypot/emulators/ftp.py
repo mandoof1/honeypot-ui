@@ -10,12 +10,15 @@ from dataclasses import dataclass
 from typing import Optional
 
 from honeypot.capture.flow import FlowMeter
+from honeypot.core import shell_dispatch
 from honeypot.core.config import config
-from honeypot.core.honeytokens import get_honeytokens
+from honeypot.core.ftp_root import FtpTree
 from honeypot.core.identity import get_identity
 from honeypot.core.login_delay import login_delay
 from honeypot.core.session import session_manager
+from honeypot.core.shell_state import shell_states
 from honeypot.core.modes import mode_handler
+from honeypot.core.vfs import Entry
 from honeypot.emulators.base import BaseEmulator
 from honeypot.emulators.ftp_dialect import MAX_COMMAND_LINE, MAX_LOGIN_FAILS, Dialect
 from honeypot.adaptive.response import adaptive_engine
@@ -27,83 +30,6 @@ logger = logging.getLogger(__name__)
 SOFT_ACCEPT_AFTER = 3
 #: Sources remembered for that count; the table is emptied when it is full.
 MAX_TRACKED_SOURCES = 4096
-
-#: The files every client finds, before it changes anything.
-_BASE_FS = {
-    "/": ["pub", "incoming", "readme.txt", "config.bak"],
-    "/pub": ["documents", "software", "files"],
-    "/pub/documents": ["report.pdf", "notes.txt", "data.csv"],
-    "/pub/software": ["update.exe", "patch.zip", "installer.msi"],
-    "/pub/files": ["backup.tar.gz", "database.sql", "logs.zip"],
-    "/incoming": [],
-}
-
-#: Leading bytes for the generated files, so each is the type its name says.
-_MAGIC = {
-    "pdf": b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n",
-    "zip": b"PK\x03\x04\x14\x00\x00\x00\x08\x00",
-    "gz": b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03",
-    "exe": b"MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00\xff\xff\x00\x00",
-    "msi": b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
-}
-_TEXT_EXTENSIONS = ("txt", "csv", "sql")
-_WORDS = (
-    "backup", "nightly", "transfer", "completed", "archive", "rotated",
-    "report", "pending", "checked", "mirror", "updated", "invoice",
-    "queue", "export", "window", "verified",
-)
-
-
-def _stable_meta(name: str) -> tuple[int, float]:
-    """A size and mtime for a listed file, stable for its name on this host.
-
-    Derived from the host identity's seed, so LIST, SIZE, MDTM and what RETR
-    sends agree with one another and do not change between two calls. The
-    time is anchored to the machine's boot time, not to now: counted back
-    from the present it moved with every call, so two MDTMs a second apart
-    disagreed.
-    """
-    identity = get_identity()
-    digest = hashlib.sha256(f"{identity.seed}:{name}".encode()).digest()
-    if name.endswith("config.bak"):
-        # The planted configuration backup: its size is the file's own.
-        size = len(get_honeytokens().config_backup().encode())
-    else:
-        size = 180 + int.from_bytes(digest[:4], "big") % 240_000
-    # Between ~30 and ~400 days before boot, stable per name.
-    age = 30 * 86400 + int.from_bytes(digest[4:8], "big") % (370 * 86400)
-    return size, float(int(identity.boot_time) - age)
-
-
-def _file_content(path: str) -> bytes:
-    """The bytes of a deployment file: always the same, and exactly as many
-    as SIZE and LIST report.
-
-    RETR used to send a random number of random bytes, a different file on
-    every download and never the size just listed.
-    """
-    if path.endswith("config.bak"):
-        return get_honeytokens().config_backup().encode()
-    size, _ = _stable_meta(path)
-    seed = f"{get_identity().seed}:{path}"
-    extension = path.rsplit(".", 1)[-1].lower()
-    if extension in _TEXT_EXTENSIONS:
-        rng = random.Random(seed)
-        lines: list[str] = []
-        length = 0
-        while length < size:
-            if extension == "csv":
-                line = f"{rng.randint(1000, 99999)},2024-{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d},{rng.randint(1, 90000) / 100:.2f}"
-            elif extension == "sql":
-                line = f"INSERT INTO records VALUES ({rng.randint(1, 999999)}, '{rng.choice(_WORDS)}', {rng.randint(0, 9999)});"
-            else:
-                line = " ".join(rng.choice(_WORDS) for _ in range(rng.randint(4, 11)))
-            lines.append(line)
-            length += len(line) + 1
-        return ("\n".join(lines)[: size - 1] + "\n").encode()
-    magic = _MAGIC.get(extension, b"")
-    return (magic + hashlib.shake_256(seed.encode()).digest(size))[:size]
-
 
 #: How long to wait for the client to open the data connection, and for a
 #: transfer to finish once it has.
@@ -194,109 +120,6 @@ class PassiveDataChannel:
             self._server = None
 
 
-@dataclass
-class _File:
-    size: int
-    mtime: float
-    #: The deployment file whose bytes this is, wherever it was renamed to.
-    origin: Optional[str] = None
-    #: An upload's digest, under which its bytes sit in the capture directory.
-    sha: Optional[str] = None
-
-
-class FtpTree:
-    """One client's view of the files: the deployment's, plus its changes.
-
-    MKD, RMD, DELE and RNFR/RNTO used to answer "successful" and change
-    nothing, so a client that made a directory could not enter it and a file
-    it deleted was still listed. Each session now has its own tree, starting
-    from the same files, so a client sees what it did and nobody else does.
-    """
-
-    #: Entries one session's tree may hold, so MKD in a loop is not a way to
-    #: use the engine's memory.
-    MAX_ENTRIES = 512
-    MAX_PATH = 1024
-
-    def __init__(self) -> None:
-        self.dirs: set[str] = set(_BASE_FS)
-        self.files: dict[str, _File] = {}
-        for directory, names in _BASE_FS.items():
-            for name in names:
-                path = posixpath.join(directory, name)
-                if path not in _BASE_FS:
-                    self.files[path] = _File(*_stable_meta(path), origin=path)
-
-    def is_dir(self, path: str) -> bool:
-        return path in self.dirs
-
-    def exists(self, path: str) -> bool:
-        return path in self.dirs or path in self.files
-
-    def _room(self, path: str) -> bool:
-        return (
-            len(path) <= self.MAX_PATH
-            and len(self.dirs) + len(self.files) < self.MAX_ENTRIES
-        )
-
-    def children(self, path: str) -> list[tuple[str, Optional[_File]]]:
-        """(name, file) for each entry of a directory; file is None for a
-        directory. Sorted by name, as both servers list."""
-        entries: list[tuple[str, Optional[_File]]] = []
-        for directory in self.dirs:
-            if directory != "/" and posixpath.dirname(directory) == path:
-                entries.append((posixpath.basename(directory), None))
-        for file_path, node in self.files.items():
-            if posixpath.dirname(file_path) == path:
-                entries.append((posixpath.basename(file_path), node))
-        return sorted(entries, key=lambda entry: entry[0])
-
-    def mkdir(self, path: str) -> bool:
-        if self.exists(path) or posixpath.dirname(path) not in self.dirs or not self._room(path):
-            return False
-        self.dirs.add(path)
-        return True
-
-    def rmdir(self, path: str) -> str:
-        """"ok", "missing" or "not_empty"."""
-        if path == "/" or path not in self.dirs:
-            return "missing"
-        if self.children(path):
-            return "not_empty"
-        self.dirs.discard(path)
-        return "ok"
-
-    def delete(self, path: str) -> bool:
-        return self.files.pop(path, None) is not None
-
-    def put(self, path: str, node: _File) -> bool:
-        if path in self.dirs or posixpath.dirname(path) not in self.dirs:
-            return False
-        if path not in self.files and not self._room(path):
-            return False
-        self.files[path] = node
-        return True
-
-    def rename(self, source: str, target: str) -> bool:
-        if not self.exists(source) or source == "/" or len(target) > self.MAX_PATH:
-            return False
-        if posixpath.dirname(target) not in self.dirs or target in self.dirs:
-            return False
-        if source in self.files:
-            self.files[target] = self.files.pop(source)
-            return True
-        if target == source or target.startswith(source + "/"):
-            return False
-        # A directory takes everything under it along.
-        prefix = source + "/"
-        for directory in [d for d in self.dirs if d == source or d.startswith(prefix)]:
-            self.dirs.discard(directory)
-            self.dirs.add(target + directory[len(source):])
-        for file_path in [f for f in self.files if f.startswith(prefix)]:
-            self.files[target + file_path[len(source):]] = self.files.pop(file_path)
-        return True
-
-
 class FTPSessionState:
     def __init__(self):
         self.username: Optional[str] = None
@@ -313,12 +136,13 @@ class FTPSessionState:
         self.active_mode = False
         self.rename_from: Optional[str] = None
         self.restart_at = 0
+        self.session_id: Optional[str] = None
         self._tree: Optional[FtpTree] = None
 
     @property
     def tree(self) -> FtpTree:
         if self._tree is None:
-            self._tree = FtpTree()
+            self._tree = FtpTree(self.session_id, self.client_ip, self.username or "ftp")
         return self._tree
 
 
@@ -468,6 +292,9 @@ class FTPHoneypot(BaseEmulator):
             if state.data_channel is not None:
                 await state.data_channel.close()
             await session_manager.end_session(session_id)
+            shell = shell_states.pop(session_id)
+            if shell is not None:
+                shell_dispatch.end_shell(session_id, shell)
             writer.close()
             try:
                 await writer.wait_closed()
@@ -613,7 +440,9 @@ class FTPHoneypot(BaseEmulator):
 
         if accepted:
             self._failures.pop(source, None)
-            state.authenticated = True
+            state.authenticated, state.session_id = True, session_id
+            if state.tree is not None and state.client_ip:
+                await shell_dispatch.note_return(session_id, state.client_ip, username)
             return dialect.reply("anonymous_login_ok" if anonymous else "login_ok", user=username)
 
         state.auth_failures += 1
@@ -718,11 +547,11 @@ class FTPHoneypot(BaseEmulator):
         address = ""
         if cmd == "PORT":
             fields = arg.split(",")
-            if len(fields) == 6 and all(f.strip().isdigit() and int(f) < 256 for f in fields):
+            if len(fields) == 6 and all(f.strip().isdecimal() and int(f) < 256 for f in fields):
                 address = ".".join(f.strip() for f in fields[:4])
         else:
             fields = arg.split(arg[:1]) if arg else []
-            if len(fields) >= 4 and fields[3].isdigit():
+            if len(fields) >= 4 and fields[3].isdecimal():
                 address = fields[2]
         own = bool(address) and _normalise_ip(address) == _normalise_ip(state.client_ip)
         await session_manager.record_network_event(
@@ -777,9 +606,8 @@ class FTPHoneypot(BaseEmulator):
         tree = state.tree
         if tree.is_dir(path):
             return tree.children(path)
-        if path in tree.files:
-            return [(posixpath.basename(path), tree.files[path])]
-        return []
+        entry = tree.entry(path)
+        return [(posixpath.basename(path), entry)] if entry is not None else []
 
     def _listing(self, arg: str, state: FTPSessionState, names_only: bool) -> str:
         dialect = self._dialect()
@@ -788,11 +616,8 @@ class FTPHoneypot(BaseEmulator):
         for name, node in self._entries(arg, state):
             if names_only:
                 lines.append(f"{name}\r\n")
-            elif node is None:
-                _, mtime = _stable_meta(name)
-                lines.append(dialect.list_line(name, True, 4096, mtime, now))
             else:
-                lines.append(dialect.list_line(name, False, node.size, node.mtime, now))
+                lines.append(dialect.list_line(name, node.kind == "dir", node.size, node.when(), now))
         return "".join(lines)
 
     async def _cmd_list(
@@ -812,11 +637,9 @@ class FTPHoneypot(BaseEmulator):
             self._listing(arg, state, names_only=True).encode(), dialect.reply("list_done"),
         )
 
-    def _facts(self, name: str, node: Optional[_File], path: str) -> str:
-        unique = int.from_bytes(hashlib.sha256(path.encode()).digest()[:3], "big")
-        if node is None:
-            return Dialect.facts_line(name, True, 4096, _stable_meta(name)[1], unique)
-        return Dialect.facts_line(name, False, node.size, node.mtime, unique)
+    def _facts(self, name: str, node: Entry, path: str) -> str:
+        unique = int.from_bytes(hashlib.sha256(path.encode("utf-8", "surrogateescape")).digest()[:3], "big")
+        return Dialect.facts_line(name, node.kind == "dir", node.size, node.when(), unique)
 
     async def _cmd_mlsd(self, arg: str, state: FTPSessionState, writer) -> str:
         dialect = self._dialect()
@@ -834,10 +657,10 @@ class FTPHoneypot(BaseEmulator):
     def _cmd_mlst(self, arg: str, state: FTPSessionState) -> str:
         dialect = self._dialect()
         path = self._resolve(arg, state) if arg else state.cwd
-        tree = state.tree
-        if not tree.exists(path):
+        entry = state.tree.entry(path)
+        if entry is None:
             return dialect.reply("mlst_failed", arg=arg)
-        facts = self._facts(path, tree.files.get(path), path)
+        facts = self._facts(path, entry, path)
         return f"250-Start of list for {path}\r\n {facts}\r\n250 End of list\r\n"
 
     # -- files ---------------------------------------------------------------------------
@@ -854,22 +677,16 @@ class FTPHoneypot(BaseEmulator):
             session_id, "ftp_download_attempt", {"filename": arg[:255], "path": path[:500]}
         )
 
-        node = state.tree.files.get(path)
-        if node is None:
-            return dialect.reply("retr_failed", arg=arg)
-        if node.sha is not None:
-            # Their own upload comes back byte for byte, as it would.
+        data, captured = state.tree.read(path), state.tree.captured(path)
+        if captured is not None:
+            # Too large to hold: their own upload comes back from where it
+            # was recorded.
             try:
-                with open(os.path.join(config.file_capture_dir, node.sha), "rb") as handle:
+                with open(os.path.join(config.file_capture_dir, captured), "rb") as handle:
                     data = handle.read()
             except OSError:
-                return dialect.reply("retr_failed", arg=arg)
-        elif node.origin is not None:
-            data = _file_content(node.origin)
-        elif node.size == 0:
-            data = b""
-        else:
-            # An upload whose bytes were not kept (over the session's cap).
+                pass
+        if data is None:
             return dialect.reply("retr_failed", arg=arg)
 
         offset, state.restart_at = state.restart_at, 0
@@ -934,7 +751,7 @@ class FTPHoneypot(BaseEmulator):
         )
         # Listed and retrievable afterwards, whether or not the bytes could
         # be kept: the client just watched the transfer succeed.
-        tree.put(path, _File(len(received), float(int(time.time())), sha=sha))
+        tree.put(path, bytes(received), sha)
         return dialect.reply("transfer_done")
 
     def _cmd_dele(self, arg: str, state: FTPSessionState) -> str:
@@ -975,25 +792,20 @@ class FTPHoneypot(BaseEmulator):
         dialect = self._dialect()
         if dialect.has("size_ascii") and state.transfer_type == "A":
             return dialect.reply("size_ascii")
-        node = state.tree.files.get(self._resolve(arg, state)) if arg else None
-        if node is None:
+        node = state.tree.entry(self._resolve(arg, state)) if arg else None
+        if node is None or node.kind != "file":
             return dialect.reply("size_failed", arg=arg)
         return f"213 {node.size}\r\n"
 
     def _cmd_mdtm(self, arg: str, state: FTPSessionState) -> str:
-        path = self._resolve(arg, state) if arg else ""
-        tree = state.tree
-        if path in tree.files:
-            mtime = tree.files[path].mtime
-        elif path and tree.is_dir(path):
-            mtime = _stable_meta(posixpath.basename(path))[1]
-        else:
+        entry = state.tree.entry(self._resolve(arg, state)) if arg else None
+        if entry is None:
             return self._dialect().reply("mdtm_failed", arg=arg)
-        return "213 " + time.strftime("%Y%m%d%H%M%S", time.gmtime(mtime)) + "\r\n"
+        return "213 " + time.strftime("%Y%m%d%H%M%S", time.gmtime(entry.when())) + "\r\n"
 
     def _cmd_rest(self, arg: str, state: FTPSessionState) -> str:
         offset = arg.strip()
-        if not (offset.isascii() and offset.isdigit()) or len(offset) > 12:
+        if not (offset.isascii() and offset.isdecimal()) or len(offset) > 12:
             return self._dialect().reply("syntax")
         state.restart_at = int(offset)
         return self._dialect().reply("rest", offset=state.restart_at)

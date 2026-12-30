@@ -57,7 +57,7 @@ async def test_payload_carries_engine_session_id_and_truncation(manager):
     payload = session.to_backend_payload(7)
     assert payload["session_id"] == session_id
     assert len(session.commands) == session.MAX_COMMANDS
-    assert payload["truncated"] == {"commands": 6}
+    assert payload["truncated"] == {"commands": 6, "entries": session.MAX_COMMANDS - session.MAX_TRANSCRIPT_ENTRIES}
 
 
 async def test_event_and_credential_caps_count_drops(manager):
@@ -103,6 +103,36 @@ async def test_backend_down_spools_then_replay_delivers(manager):
     assert manager.ingest_stats["replayed"] == 1
 
 
+async def test_a_backend_that_hangs_does_not_fill_the_memory(manager, monkeypatch):
+    """Sessions keep ending while nothing is taken: a few wait in memory, the
+    rest on the disk, and all of them arrive in the end."""
+    monkeypatch.setattr(manager, "MAX_HELD_BYTES", 15_000)
+    hanging, received = asyncio.Event(), []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        await hanging.wait()
+        received.append(json.loads(request.content)["session_id"])
+        return httpx.Response(200, json={"session_id": 1, "ai_classification": {"category": "benign"}})
+
+    _backend(manager, handler)
+    wanted = []
+    for number in range(10):
+        session_id = await _finished_session(manager)
+        await manager.record_command(session_id, "cat big", f"{number}" * 100_000, 0)
+        await manager.end_session(session_id)
+        wanted.append(session_id)
+    for _ in range(200):
+        if manager.spool.pending == 10 and not manager._spooling:
+            break
+        await asyncio.sleep(0.02)
+    assert manager.spool.pending == 10
+    assert 0 < manager._held <= 15_000 and 0 < len(manager._in_flight) < 5
+    hanging.set()
+    await manager.drain()
+    await manager.replay_spool()
+    assert sorted(received) == sorted(wanted) and manager._held == 0 and manager.spool.pending == 0
+
+
 async def test_server_error_and_timeout_spool_but_rejection_does_not(manager):
     calls = {"n": 0}
 
@@ -124,6 +154,26 @@ async def test_server_error_and_timeout_spool_but_rejection_does_not(manager):
     assert manager.ingest_stats["rejected"] == 1
     failed_dir = os.path.join(config.session_capture_dir, "failed")
     assert len([n for n in os.listdir(failed_dir) if n.endswith(".json")]) == 1
+
+
+async def test_text_that_is_no_text_is_delivered_readably(manager):
+    """A byte that is no UTF-8 used to keep the whole session from the backend."""
+    received = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        received.append(json.loads(request.content))
+        return httpx.Response(200, json={"session_id": 1, "ai_classification": {"category": "benign"}})
+
+    _backend(manager, handler)
+    session_id = await manager.create_session("ssh", "198.51.100.9", 40000)
+    await manager.record_command(session_id, "echo hi > /tmp/\udcff\udcfe; echo \ud800 é \\udcff", "caf\udce9", 0)
+    await manager.record_network_event(session_id, "file_download", {"url": "http://198.51.100.7/a\udcffb"})
+    await manager.end_session(session_id)
+    await manager.drain()
+    assert manager.ingest_stats["sent"] == 1 and manager.spool.pending == 0
+    assert received[0]["commands"] == ["echo hi > /tmp/\\xff\\xfe; echo \\ud800 é \\udcff"]
+    assert '"caf\\\\xe9"' in json.dumps(received[0])
+    assert received[0]["events"][0]["url"] == "http://198.51.100.7/a\\xffb"
 
 
 async def test_replay_stops_at_first_outage_and_treats_duplicate_as_success(manager):
@@ -620,3 +670,44 @@ async def test_a_refused_token_makes_the_engine_register_again_and_keep_the_sess
 
     await manager.replay_spool()
     assert manager.node_id == 7 and manager.spool.pending == 0
+
+
+class TestDiskLimits:
+    def _fill(self, folder, names, size=1000):
+        folder.mkdir(parents=True, exist_ok=True)
+        for age, name in enumerate(names):
+            (folder / name).write_bytes(b"x" * size)
+            when = time.time() - 1000 + age
+            os.utime(folder / name, (when, when))
+
+    def test_the_oldest_go_first_until_the_rest_fit(self, tmp_path):
+        from honeypot.core.retention import prune_to_size
+
+        self._fill(tmp_path, ["a", "b", "c", "d", "ssh_host_x", "e.part"])
+        assert prune_to_size(str(tmp_path), 2500) == 2
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["c", "d", "e.part", "ssh_host_x"]
+        assert prune_to_size(str(tmp_path), 2500) == 0
+
+    def test_only_captures_are_counted_among_sessions(self, tmp_path):
+        from honeypot.core.retention import is_session_capture, prune_to_size
+
+        self._fill(tmp_path, ["host-identity.json", OLD_CAPTURE, NEW_CAPTURE])
+        assert prune_to_size(str(tmp_path), 1500, only=is_session_capture) == 1
+        assert sorted(p.name for p in tmp_path.iterdir()) == [NEW_CAPTURE, "host-identity.json"]
+
+    async def test_uploads_make_room_between_passes(self, manager, tmp_path, monkeypatch):
+        monkeypatch.setattr(config, "file_capture_dir", str(tmp_path / "uploads"))
+        monkeypatch.setattr(config, "upload_max_bytes", 100_000)
+        for number in range(12):
+            session_id = await manager.create_session("ssh", "203.0.113.9", 4000 + number)
+            await manager.record_file_upload(session_id, "x", bytes([number]) * 20_000)
+        assert sum(p.stat().st_size for p in (tmp_path / "uploads").iterdir()) <= 120_000
+
+    async def test_one_session_may_store_so_much(self, manager, tmp_path, monkeypatch):
+        monkeypatch.setattr(config, "file_capture_dir", str(tmp_path / "uploads"))
+        monkeypatch.setattr(manager, "MAX_UPLOADED_PER_SESSION", 50_000)
+        session_id = await manager.create_session("ssh", "203.0.113.9", 4000)
+        kept = [await manager.record_file_upload(session_id, str(n), bytes([n]) * 20_000) for n in range(4)]
+        assert [bool(digest) for digest in kept] == [True, True, False, False]
+        record = await manager.get_session(session_id)
+        assert record.truncated["uploads_over_volume"] == 2 and len(record.dropped_uploads) == 2

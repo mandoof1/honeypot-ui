@@ -151,6 +151,27 @@ class TestOpeningNegotiation:
         assert text == b""
         assert not client.closed
 
+    async def test_a_client_that_never_answers_gets_a_prompt_in_the_end(self, telnet, monkeypatch):
+        """telnetd would send nothing, ever. A bot on a plain socket would
+        then try no password."""
+        monkeypatch.setattr(config, "telnet_patience", 0.3)
+        client = await _Client.connect(refuse=False)
+        try:
+            text = await client.read(until=b"login: ")
+        finally:
+            client.close()
+        assert text.endswith(_prompt())
+
+    async def test_a_client_that_types_at_once_does_not_wait_as_long(self, telnet, monkeypatch):
+        monkeypatch.setattr("honeypot.emulators.telnet.TYPING_PATIENCE", 0.2)
+        client = await _Client.connect(refuse=False)
+        try:
+            client.writer.write(b"root\r\n")
+            text = await asyncio.wait_for(client.read(until=b"Password: "), 5)
+        finally:
+            client.close()
+        assert b"login: " in text
+
     async def test_a_refusing_client_sees_telnetd_s_whole_sequence(self, telnet):
         """telnet.refusing.negotiation — the server's requests and its
         reaction to the refusals, in the reference's order."""

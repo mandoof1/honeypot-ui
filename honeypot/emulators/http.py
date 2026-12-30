@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import binascii
+import functools
 import json
 import logging
 import random
@@ -10,13 +11,14 @@ import time
 import weakref
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Optional
-from urllib.parse import parse_qs, unquote_plus, urlparse
+from typing import TYPE_CHECKING, Optional
+from urllib.parse import parse_qs, quote, unquote_plus, urlparse
 
 from honeypot.capture import tls_fingerprint
 from honeypot.capture.flow import FlowMeter
 from honeypot.capture.http_uploads import extract_files
 from honeypot.capture.redact import redact_card_data
+from honeypot.core import package_files, webroot
 from honeypot.core.config import config
 from honeypot.core.honeytokens import env_file_text, get_honeytokens
 from honeypot.core.identity import get_identity
@@ -39,6 +41,9 @@ from honeypot.security.diversion import (
     scanner_agent,
 )
 from honeypot.security.refusals import refusal_log
+
+if TYPE_CHECKING:
+    from honeypot.core.shell_state import ShellState
 
 logger = logging.getLogger(__name__)
 
@@ -583,6 +588,7 @@ class HTTPHoneypot(BaseEmulator):
                         user_agent=request.headers.get("user-agent", ""),
                     )
                     await self._record_refused_request(identity, session_id, request, refusal, reply)
+                    self._log(source_ip, request, reply)
                     if refusal.status != 408 or profile.answers_timeouts:
                         await self._send(writer, reply, request, keep_alive=False)
                         await self._linger(reader, writer)
@@ -602,6 +608,7 @@ class HTTPHoneypot(BaseEmulator):
 
                 keep_alive = request.keep_alive and not reply.close and requests_left > 0
                 await self._record_exchange(session_id, request, reply)
+                self._log(source_ip, request, reply)
                 await self._send(writer, reply, request, keep_alive, requests_left)
                 if not keep_alive:
                     # "Connection: close" was sent on every response while
@@ -641,6 +648,8 @@ class HTTPHoneypot(BaseEmulator):
             # decoy used to send a full HTTP/1.1 response.
             data = reply.body
         else:
+            if request.method != "HEAD":
+                reply = self._profile.pack(reply, request.headers, request.version)
             data = self._profile.serialise(
                 reply,
                 head_only=request.method == "HEAD",
@@ -889,7 +898,7 @@ class HTTPHoneypot(BaseEmulator):
         if not chunked and declared is not None:
             values = {v.strip() for v in declared.split(",")}
             value = next(iter(values))
-            if len(values) != 1 or not (value.isascii() and value.isdigit()) or len(value) > 18:
+            if len(values) != 1 or not (value.isascii() and value.isdecimal()) or len(value) > 18:
                 return _Refusal(400, "bad_content_length")
             length = int(value)
             if length > self.MAX_BODY_BYTES:
@@ -1196,6 +1205,18 @@ class HTTPHoneypot(BaseEmulator):
         entry["headers"] = headers
         self._header_chars[session_id] = used + size
 
+    def _log(self, source_ip: str, request: _Request, reply: Reply) -> None:
+        """Into ``access.log``, for when they come to look at it."""
+        profile, headers, now = self._profile, request.headers, time.time()
+        size = 0 if request.method == "HEAD" else len(reply.body)
+        if profile.family == "apache":
+            # %O counts the headers as well.
+            size += len(profile.serialise(reply, head_only=True))
+        user = _basic_credentials(headers)
+        webroot.note(source_ip, webroot.log_line(
+            source_ip, now, request.line, reply.status, size,
+            headers.get("referer", ""), headers.get("user-agent", ""), user[0] if user else ""), now)
+
     async def _record_exchange(self, session_id: str, request: _Request, reply: Reply) -> None:
         """Put the request where the backend will see it.
 
@@ -1352,6 +1373,10 @@ class HTTPHoneypot(BaseEmulator):
                 await self._divert(session_id, source_ip, request.headers, path, self._attack_reason(attack))
 
         if self._upstream and not bait_path:
+            theirs = webroot.changed(source_ip, _split_target(request.target)[0])
+            if theirs is not None and theirs.kind == "file":
+                # The server passes on only what it has no file for.
+                return self._visitors_file(request, theirs)
             if not self._decoy_upstream:
                 return await self._forward(self._upstream, request, source_ip)
             return await self._serve_diverting(session_id, request, path, source_ip, attack)
@@ -1473,7 +1498,7 @@ class HTTPHoneypot(BaseEmulator):
             )
         return text.encode()
 
-    def _resolve(self, path: str):
+    def resolve(self, path: str):
         """What the decoy has at a path: ``("file", name, bytes)``,
         ``("script", endpoint)`` or None.
 
@@ -1492,6 +1517,9 @@ class HTTPHoneypot(BaseEmulator):
                 path = trimmed
 
         endpoint = self._vulnerable_endpoints.get(path)
+        followed = ai_canary.match(path) if ai_canary.enabled() else None
+        if followed is not None:
+            return "file", path, ai_canary.document(followed).encode()
         if path in self._fake_files or endpoint in ("env_file", "config_file"):
             return "file", path, self._bait_file(path)
         if endpoint is not None:
@@ -1505,13 +1533,35 @@ class HTTPHoneypot(BaseEmulator):
             return "file", "wp-asset.html", b"<!-- WordPress asset placeholder -->\n"
         return None
 
-    def _serve_file(self, request: _Request, name: str, content: bytes) -> Reply:
+    def file_paths(self) -> list[str]:
+        """The paths that are files in the web root, as the shell shows it."""
+        return [*self._fake_files, *(ai_canary.paths() if ai_canary.enabled() else ())]
+
+    def _visitors_file(self, request: _Request, theirs: webroot.Changed) -> Reply:
+        """What the visitor has put in the web root of their machine."""
+        if theirs.kind == "gone":
+            return self._nothing_here(request)
+        if theirs.kind == "forbidden":
+            return self._error(request, 403)
+        if theirs.kind == "elsewhere":
+            host = self._host(request) or get_identity().ip
+            there = f"{'https' if self.use_tls else 'http'}://{host}{quote(theirs.name)}"
+            reply = self._profile.error(301, request.method, host, there)
+            reply.headers.append(("Location", there))
+            return reply
+        if theirs.kind == "listing":
+            return self._profile.listing(theirs.name, theirs.rows, self._host(request))
+        return self._serve_file(request, theirs.name, theirs.content, theirs.mtime)
+
+    def _serve_file(self, request: _Request, name: str, content: bytes, mtime: Optional[float] = None) -> Reply:
         """A static file, by the claimed server's rules for each method."""
         profile = self._profile
         if request.method in profile.static_methods:
             # HEAD is the same reply without its body (see _send). It used
             # to be a bare 200 with a length of zero for every path.
-            reply = profile.static(name, content)
+            reply = profile.static(name, content, mtime)
+            if request.method == "GET":
+                reply = profile.part(reply, request.headers)
             return profile.not_modified(reply, request.headers) or reply
         if request.method == "OPTIONS" and profile.family == "apache":
             return self._apache_options(profile.content_type(name))
@@ -1525,6 +1575,21 @@ class HTTPHoneypot(BaseEmulator):
             200, b"", content_type=content_type,
             headers=[("Allow", self._profile.allow())], kind="error",
         )
+
+    def _servers_own(self, request: _Request, path: str) -> Optional[Reply]:
+        """What a packaged Apache serves whatever its web root holds: its
+        icons, and a status page only the host itself may see."""
+        if self._profile.family != "apache":
+            return None
+        if path == "/server-status":
+            return self._error(request, 403)
+        if not path.startswith("/icons/"):
+            return None
+        name = path[len("/icons/"):]
+        if name in ("", "small/"):
+            return self._error(request, 403)
+        found = package_files.apache_icons().get(name)
+        return self._serve_file(request, path, *found) if found else self._nothing_here(request)
 
     def _nothing_here(self, request: _Request) -> Reply:
         """The claimed server's answer for a path that does not exist.
@@ -1557,7 +1622,13 @@ class HTTPHoneypot(BaseEmulator):
                 return self._error(request, 501)
             return self._error(request, 405 if method.isalpha() and method.isupper() else 400)
 
-        resource = self._resolve(path)
+        theirs = webroot.changed(source_ip, _split_target(request.target)[0])
+        if theirs is not None:
+            return self._visitors_file(request, theirs)
+        own = self._servers_own(request, path)
+        if own is not None:
+            return own
+        resource = self.resolve(path)
         if resource is None:
             return self._nothing_here(request)
         if resource[0] == "file":
@@ -1880,7 +1951,7 @@ class HTTPHoneypot(BaseEmulator):
             await writer.drain()
             status = await asyncio.wait_for(reader.readline(), timeout=30)
             status_parts = status.decode("latin-1").split(None, 2)
-            if not status.startswith(b"HTTP/1.") or len(status_parts) < 2 or not status_parts[1].isdigit():
+            if not status.startswith(b"HTTP/1.") or len(status_parts) < 2 or not status_parts[1].isdecimal():
                 return self._bad_gateway(request)
             code = int(status_parts[1])
             response_headers: list[tuple[str, str]] = []
@@ -1990,3 +2061,32 @@ class HTTPHoneypot(BaseEmulator):
         # The application's absence is not the client's connection's fault.
         reply.close = False
         return reply
+
+
+@functools.lru_cache(maxsize=2)
+def own_server(use_tls: bool) -> HTTPHoneypot:
+    return HTTPHoneypot(use_tls)
+
+
+def decoy_reply(path: str, use_tls: bool, host: str, shell: Optional["ShellState"] = None) -> tuple[bytes, bytes, int, Optional[str]]:
+    """What this server sends a GET made on the host itself.
+
+    Returns the whole reply, its body, its status and its type, for the
+    shell's ``curl`` to show: it has to be the page seen from outside.
+    ``shell`` is whose, with what has been done to the web root there.
+    """
+    server = own_server(use_tls)
+    profile = server._profile
+    theirs = webroot.changed("", path, shell) if shell is not None else None
+    found = server.resolve(path)
+    if theirs is not None:
+        reply = server._visitors_file(_Request(method="GET", target=path, headers={"host": host}), theirs)
+    elif path.startswith("/icons/") and profile.family == "apache":
+        reply = server._servers_own(_Request(method="GET", target=path, headers={"host": host}), path)
+    elif found is None:
+        reply = profile.error(404, "GET", host)
+    elif found[0] == "file":
+        reply = profile.static(found[1], found[2])
+    else:
+        reply = server._page(found[1])
+    return profile.serialise(reply, keep_alive=True), reply.body, reply.status, reply.content_type

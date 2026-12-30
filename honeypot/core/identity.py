@@ -31,7 +31,7 @@ import os
 import random
 import threading
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -74,17 +74,12 @@ _DOMAINS = [
     "internal", "corp", "lan", "local", "prod.internal", "cloud.internal",
 ]
 
-#: Vendor OUIs that real NICs and hypervisors use. Docker's 02:42 is not
-#: among them: that prefix in ``ifconfig`` says "container" on its own.
-_MAC_OUIS = [
-    "00:50:56",  # VMware
-    "00:0c:29",  # VMware
-    "52:54:00",  # QEMU/KVM
-    "00:16:3e",  # Xen
-    "06:7a:1c",  # AWS
-    "42:01:0a",  # GCE
-    "00:1a:4a",  # Qumranet/KVM
-]
+#: Every host is a guest of KVM: its disk, network card, drivers and
+#: interrupts are virtio's, and an address of VMware's or a cloud's beside
+#: them would give it away. Docker's 02:42 says "container" on its own. The
+#: number of entries stays what it was, because drawing from another number
+#: would make another host of every seed.
+_MAC_OUIS = ["52:54:00"] * 7
 
 _HTTP_SERVERS = [
     ("apache", "Apache/2.4.41 (Ubuntu)", "PHP/7.4.3"),
@@ -105,10 +100,27 @@ _FTP_SERVERS = [
 
 _TIMEZONES = ["Etc/UTC", "Etc/UTC", "Europe/London", "America/New_York", "Asia/Dubai"]
 
-#: Accounts beyond root the SSH decoy lets in; they must exist in the
-#: password file the shell shows, or ``cat /etc/passwd`` contradicts the login
-#: that just succeeded.
-_LOGIN_USERS = ["admin", "user", "test", "ubuntu", "pi", "oracle", "postgres"]
+#: Accounts beyond root the SSH decoy lets in. A host with all of them reads
+#: like a list of guesses, so one is there only on the machine of whoever
+#: logged in with it (``Machine.guests``): a login that succeeded must not be
+#: contradicted by ``cat /etc/passwd``.
+GUESSED = ("admin", "user", "test", "ubuntu", "pi", "oracle", "postgres")
+#: Who runs this host: the account its installer made, then colleagues and
+#: the odd account for a job.
+_OWNERS = ("ubuntu", "ubuntu", "ubuntu", "admin", "sysadmin", "ops")
+_COLLEAGUES = ("daniel", "sarah", "mkhan", "tom", "olivia", "james", "nadia", "peter", "lena", "rwilson")
+PLANTED_UID = 1100
+_JOBS = ("backups", "webmaster", "builder", "nagios", "support")
+
+
+def _accounts(seed: int) -> list[list]:
+    """The people of one host, apart from the rest so that nothing else about
+    it depends on how many they are."""
+    rng = random.Random(f"{seed}:accounts")
+    names = [rng.choice(_OWNERS), *rng.sample(_COLLEAGUES, rng.choice((0, 1, 1, 2)))]
+    if rng.random() < 0.6:
+        names.append(rng.choice(_JOBS))
+    return [[name, 1000 + number, f"/home/{name}", "/bin/bash"] for number, name in enumerate(names)]
 
 
 @dataclass
@@ -182,7 +194,18 @@ class HostIdentity:
         for name, uid, _home, _shell in self.users:
             if name == username:
                 return uid
-        return 1000
+        # One of the guessed accounts has a number after all of these.
+        if username in GUESSED:
+            return 1001 + len(self.users) + GUESSED.index(username)
+        from honeypot.core.honeytokens import get_honeytokens
+
+        return PLANTED_UID if username == get_honeytokens().username else 1000
+
+    def with_guests(self, names: list[str]) -> "HostIdentity":
+        """This host, with the accounts a visitor guessed on it."""
+        known = {user[0] for user in self.users}
+        more = [[name, self.uid_for(name), f"/home/{name}", "/bin/bash"] for name in names if name not in known]
+        return replace(self, users=[*self.users, *more]) if more else self
 
     def ftp_banner_text(self) -> str:
         return self.ftp_banner.format(ip=self.ip)
@@ -213,11 +236,6 @@ def _derive(seed: int) -> HostIdentity:
     boot_time = now - rng.randint(4 * 86400, 150 * 86400)
     disk_total = rng.choice([40, 80, 100, 160, 250]) * 1024 * 1024
     disk_used = int(disk_total * rng.uniform(0.18, 0.62))
-    uid = 1000
-    users = []
-    for name in _LOGIN_USERS:
-        users.append([name, uid, f"/home/{name}", "/bin/bash"])
-        uid += 1
     # Who logged in before the attacker: an operator from inside the network
     # some days ago, or from a plausible remote office address. Never the
     # attacker's own address at the current time — that is what the old
@@ -261,7 +279,7 @@ def _derive(seed: int) -> HostIdentity:
         ftp_banner=ftp_banner,
         last_login_ip=last_ip,
         last_login_time=last_login,
-        users=users,
+        users=_accounts(seed),
     )
 
 

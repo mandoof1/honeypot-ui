@@ -8,6 +8,7 @@ from honeypot.core.config import config
 from honeypot.core.identity import reset_identity
 from honeypot.core.session import session_manager
 from honeypot.emulators import ssh as ssh_module
+from honeypot.emulators import telnet as telnet_module
 from honeypot.emulators.telnet import (
     DO, DONT, IAC, OPT_ECHO, SB, SE, WILL, WONT,
     TelnetHoneypot, TelnetLineReader,
@@ -114,6 +115,14 @@ class TestLineReader:
         assert first == b"" and second == b"ls\n"
         assert ("SB", 31) in parser.negotiations
 
+    def test_the_terminal_and_its_size_are_kept(self):
+        parser = TelnetLineReader()
+        assert parser.terminal == "network" and parser.size == (80, 24)
+        parser.feed(bytes([IAC, SB, 24, 0]) + b"XTERM-256color;rm\n" + bytes([IAC, SE, IAC, SB, 31, 0, 120, 0, 40, IAC, SE]))
+        assert parser.terminal == "xterm-256colorrm" and parser.size == (120, 40)
+        parser.feed(bytes([IAC, SB, 24, 0, IAC, SE, IAC, SB, 31, IAC, SE, IAC, SB, IAC, SE]))
+        assert parser.terminal == "xterm-256colorrm" and parser.size == (120, 40)
+
     def test_escaped_iac_is_data(self):
         parser = TelnetLineReader()
         assert parser.feed(bytes([IAC, IAC]) + b"x\r\n") == b"\xffx\n"
@@ -152,6 +161,28 @@ class TestLogin:
         assert [c["success"] for c in creds] == [False, True]
         assert creds[0]["password"] == "wrong-guess"
         assert payload["failed_logins"] == 1
+
+    async def test_a_client_that_agrees_is_asked_for_its_terminal(self, telnet, ingested):
+        reader, writer = await asyncio.open_connection("127.0.0.1", PORT)
+        writer.write(bytes([IAC, WILL, 24, IAC, WONT, 32, IAC, WONT, 35, IAC, WONT, 39]))
+        await _read_until(reader, bytes([IAC, SB, 24, 1, IAC, SE]))
+        writer.write(bytes([IAC, SB, 24, 0]) + b"XTERM" + bytes([IAC, SE, IAC, WILL, 31, IAC, SB, 31, 0, 132, 0, 50, IAC, SE]))
+        await _read_until(reader, b"login: ")
+        await _login(reader, writer)
+        writer.write(b"echo $TERM; stty size; env | grep -c SSH_\r\n")
+        shown = await _read_until(reader, b"0\r\n\x1b]0;")
+        assert b"\r\nxterm\r\n50 132\r\n0\r\n" in shown
+        writer.close()
+
+    async def test_a_client_that_agrees_and_then_says_nothing_is_let_in(self, telnet, ingested, monkeypatch):
+        monkeypatch.setattr(telnet_module, "DETAILS_TIMEOUT", 0.1)
+        reader, writer = await asyncio.open_connection("127.0.0.1", PORT)
+        writer.write(b"".join(bytes([IAC, WILL, option]) for option in (24, 32, 35, 39)))
+        shown = await _read_until(reader, bytes([IAC, DO, 31]))
+        assert b"".join(bytes([IAC, SB, option, 1, IAC, SE]) for option in (32, 35, 39, 24)) in shown
+        writer.write(bytes([IAC, WONT, 31]))
+        assert b"login: " in await _read_until(reader, b"login: ")
+        writer.close()
 
     async def test_soft_accept_after_repeated_failures(self, telnet, ingested):
         reader, writer, _ = await _connect()
