@@ -1,11 +1,19 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  aggregateFingerprints, aggregateSignals, aiAgentReading, anomalyReading, fingerprintRows, flowAdvisory,
+  aggregateFingerprints, aggregateSignals, aiAgentReading, anomalyReading, cutNotes, fingerprintRows, flowAdvisory,
   honeytokenIds, isRefusal, notableEvents, probabilityText, refusalCount, rulesTruncated, scoreText,
   stageDisagreements, verdictSource,
 } from '../src/lib/verdict.js'
 import { TREND_CATEGORIES, axisTop, normaliseTrend, trendSummary } from '../src/lib/trends.js'
+
+test('what the engine had to leave out is said in words', () => {
+  assert.deepEqual(cutNotes({ signals: { truncated: { entries: 1200, uploads_budget: 1, odd: 2 } } }), [
+    `${(1200).toLocaleString()} commands left out of the transcript`, '1 uploaded file not kept', '2 odd items dropped',
+  ])
+  assert.deepEqual(cutNotes({ signals: { truncated: { events: 1, outputs: 0, bad: 'x' } } }), ['1 event not recorded'])
+  for (const none of [null, {}, { signals: null }, { signals: { truncated: [] } }]) assert.deepEqual(cutNotes(none), [])
+})
 
 test('a verdict number is named for the stage that produced it', () => {
   const rules = verdictSource({ model_source: 'rules' })
@@ -83,6 +91,8 @@ test('only the engine events worth a line are listed, with their own details', (
       { event_type: 'ai_canary_triggered', canary: 'motd-note', channel: 'shell', at: 5 },
       { event_type: 'honeytoken_used', token_id: 'aws-key-7', kind: 'api_key' },
       { event_type: 'direct_tcpip', dest_host: '10.0.0.5', dest_port: 3306, orig_host: '127.0.0.1', orig_port: 40000 },
+      { event_type: 'outbound_connection_attempt', host: '198.51.100.7', port: 4444, via: '/dev/tcp', connected: false },
+      { event_type: 'credential_entered', program: 'ssh', account: 'root', target: '10.0.0.5' },
       { event_type: 'connection_refused', count: 40, first_seen: 9 },
       { event_type: 'connection_refused', count: 40, first_seen: 9 },
       null,
@@ -92,6 +102,8 @@ test('only the engine events worth a line are listed, with their own details', (
     ['ai_canary_triggered', 'motd-note via shell', 5],
     ['honeytoken_used', 'api_key · aws-key-7', null],
     ['direct_tcpip', 'to 10.0.0.5:3306, from 127.0.0.1:40000', null],
+    ['outbound_connection_attempt', 'to 198.51.100.7:4444, through /dev/tcp, not connected', null],
+    ['credential_entered', 'ssh for root at 10.0.0.5', null],
     ['connection_refused', '40 connections', 9],
   ])
   assert.deepEqual(notableEvents({}), [])

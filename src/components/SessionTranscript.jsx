@@ -27,7 +27,7 @@ const SHELL_PROTOCOLS = new Set(['ssh', 'telnet'])
  */
 
 /** The transcript as a window of commands, extended on request. */
-function TranscriptWindow({ entries, truncated }) {
+function TranscriptWindow({ entries, truncated, leftOut = [] }) {
   const [budget, setBudget] = useState(WINDOW_LINE_BUDGET)
   const [allowances, setAllowances] = useState({})
 
@@ -66,7 +66,7 @@ function TranscriptWindow({ entries, truncated }) {
       </div>
       {truncated && (
         <p className="mt-2 text-[12px] text-paper-3">
-          The API returned the first {entries.length} commands; the session recorded more.
+          This is not all of it{leftOut.length > 0 ? `: ${leftOut.map((what) => clean(what)).join('; ')}` : ''}.
         </p>
       )}
     </>
@@ -185,7 +185,7 @@ export default function SessionTranscript({ session }) {
               )}
               {canReplay && mode === 'replay'
                 ? <SessionReplay entries={entries} />
-                : <TranscriptWindow entries={entries} truncated={state.data.truncated} />}
+                : <TranscriptWindow entries={entries} truncated={state.data.truncated} leftOut={state.data.left_out} />}
             </>
           )}
         </div>
@@ -396,6 +396,11 @@ export function CredentialsBlock({ session }) {
                 {row.success && (
                   <span className="shrink-0 text-[12px]" style={{ color: 'var(--color-s4)' }}>
                     accepted
+                  </span>
+                )}
+                {row.entered_into && (
+                  <span className="bidi-isolate shrink-0 text-[12px] text-paper-3">
+                    typed into {cleanLine(row.entered_into)}{row.target ? ` for ${cleanLine(row.target)}` : ''}
                   </span>
                 )}
               </li>
